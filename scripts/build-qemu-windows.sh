@@ -41,6 +41,17 @@ pacman -S --noconfirm --needed \
   "${MINGW_PACKAGE_PREFIX}-zstd" \
   "${MINGW_PACKAGE_PREFIX}-ccache"
 
+# MSYS2's mingw-w64 14.x (clangarm64) dropped the __mingw_setjmp symbol
+# from libmingwex that QEMU's Windows/ARM64 (TCG) setjmp/longjmp path
+# requires (see include/system/os-win32.h). Pin the CRT + headers to the
+# last 13.x build that still ships it, so the meson probe and link succeed.
+# Only the ARM64/clang leg needs this; UCRT64 (gcc, x86_64) is unaffected.
+if [[ "${MSYSTEM:-}" == "CLANGARM64" ]]; then
+  pacman -U --noconfirm \
+    "https://repo.msys2.org/mingw/clangarm64/mingw-w64-clang-aarch64-headers-13.0.0.r566.g9b3dd0125-1-any.pkg.tar.zst" \
+    "https://repo.msys2.org/mingw/clangarm64/mingw-w64-clang-aarch64-crt-13.0.0.r566.g9b3dd0125-1-any.pkg.tar.zst"
+fi
+
 if command -v ccache >/dev/null 2>&1; then
   # CLANGARM64 (Windows ARM64) is llvm-based: drive it with clang, not gcc.
   # UCRT64 (Windows x64) stays on gcc. MINGW_PACKAGE_PREFIX already resolves
