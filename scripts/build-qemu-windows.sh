@@ -24,6 +24,7 @@ echo "==> MSYS env: MSYSTEM=${MSYSTEM:-?} MINGW_PACKAGE_PREFIX=${MINGW_PACKAGE_P
 pacman -Syu --noconfirm || true
 pacman -S --noconfirm --needed \
   base-devel git python ninja zip \
+  "${MINGW_PACKAGE_PREFIX}-pkgconf" \
   "${MINGW_PACKAGE_PREFIX}-ntldd" \
   "${MINGW_PACKAGE_PREFIX}-toolchain" \
   "${MINGW_PACKAGE_PREFIX}-capstone" \

@@ -30,6 +30,7 @@ case "$OS" in
     pacman -S --noconfirm --needed \
       base-devel \
       "${MINGW_PACKAGE_PREFIX}-toolchain" \
+      "${MINGW_PACKAGE_PREFIX}-pkgconf" \
       "${MINGW_PACKAGE_PREFIX}-libxml2" \
       "${MINGW_PACKAGE_PREFIX}-openssl" \
       "${MINGW_PACKAGE_PREFIX}-ccache"
@@ -57,8 +58,8 @@ case "$OS" in
     echo "==> Host: $(uname -m) / $(sw_vers -productVersion)"
     echo "==> Installing wimlib build deps (Homebrew)"
     brew update
-    brew install libxml2 openssl@3 ccache \
-      || brew upgrade libxml2 openssl@3 ccache
+    brew install pkgconf libxml2 openssl@3 ccache \
+      || brew upgrade pkgconf libxml2 openssl@3 ccache
     if command -v ccache >/dev/null 2>&1; then
       export CC="ccache clang" CXX="ccache clang++"
       ccache --zero-stats || true
