@@ -49,6 +49,12 @@ pacman -S --noconfirm --needed \
 # last 13.x build that still ships it, so the meson probe and link succeed.
 # Only the ARM64/clang leg needs this; UCRT64 (gcc, x86_64) is unaffected.
 if [[ "${MSYSTEM:-}" == "CLANGARM64" ]]; then
+  # Fail loudly (so CI surfaces it) if the unpinned toolchain has regained
+  # __mingw_setjmp, signalling that the pin below can be removed.
+  if nm /clangarm64/lib/libmingwex.a 2>/dev/null | grep -q '__mingw_setjmp'; then
+    echo "ERROR: mingw-w64 now provides __mingw_setjmp again; remove the version pin in this script." >&2
+    exit 1
+  fi
   pacman -U --noconfirm \
     "https://repo.msys2.org/mingw/clangarm64/mingw-w64-clang-aarch64-headers-13.0.0.r566.g9b3dd0125-1-any.pkg.tar.zst" \
     "https://repo.msys2.org/mingw/clangarm64/mingw-w64-clang-aarch64-crt-13.0.0.r566.g9b3dd0125-1-any.pkg.tar.zst"
