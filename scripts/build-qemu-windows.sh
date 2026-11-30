@@ -41,6 +41,8 @@ pacman -S --noconfirm --needed \
   "${MINGW_PACKAGE_PREFIX}-zstd" \
   "${MINGW_PACKAGE_PREFIX}-ccache"
 
+# TODO: Drop this pin once QEMU's Windows/ARM64 setjmp/longjmp path no
+# longer depends on __mingw_setjmp (i.e. QEMU supports mingw-w64 14.x+).
 # MSYS2's mingw-w64 14.x (clangarm64) dropped the __mingw_setjmp symbol
 # from libmingwex that QEMU's Windows/ARM64 (TCG) setjmp/longjmp path
 # requires (see include/system/os-win32.h). Pin the CRT + headers to the
