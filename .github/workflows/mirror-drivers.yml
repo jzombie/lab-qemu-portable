@@ -141,21 +141,22 @@ jobs:
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           {
-            if [[ -f "${RUNNER_TEMP}/upstream/upstream-notes.md" ]]; then
-              cat "${RUNNER_TEMP}/upstream/upstream-notes.md"
-              echo
-              echo "---"
-              echo
-            fi
             if [[ -n "$SQUASH_MSG" ]]; then
               # Squash-merged PR title+body: what changed and why.
               echo "$SQUASH_MSG"
               echo
               echo "---"
+              echo
             fi
             echo "Verified mirror of the virtio-win driver ISO (\`virtio-win.iso\` + \`virtio-win.iso.sha256\` + \`SOURCES.txt\`) rsynced from fedorapeople \`stable-virtio\`."
             echo "For headless Windows installs: attach as a second cdrom alongside the installer ISO and your \`Autounattend.xml\` drive."
             echo "Drop-in replacement for fetching from upstream at install time."
+            if [[ -f "${RUNNER_TEMP}/upstream/upstream-notes.md" ]]; then
+              echo
+              echo "---"
+              echo
+              cat "${RUNNER_TEMP}/upstream/upstream-notes.md"
+            fi
           } > "${RUNNER_TEMP}/release-body.md"
       - uses: softprops/action-gh-release@v2
         with:

@@ -314,17 +314,12 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "name=$title" >> "$GITHUB_OUTPUT"
           {
-            if [[ -f "${RUNNER_TEMP}/upstream/upstream-notes.md" ]]; then
-              cat "${RUNNER_TEMP}/upstream/upstream-notes.md"
-              echo
-              echo "---"
-              echo
-            fi
             if [[ -n "$SQUASH_MSG" ]]; then
               # Squash-merged PR title+body: what changed and why.
               echo "$SQUASH_MSG"
               echo
               echo "---"
+              echo
             fi
             echo "Portable zero-install QEMU ${VER} (${TARGETS} targets)."
             echo
@@ -335,6 +330,12 @@ jobs:
             echo "- Layout: extract and run: Linux/macOS \`./qemu-portable/bin/qemu-system-<arch> --version\` (x86_64 on Intel, aarch64 on ARM); Windows \`qemu-system-x86_64.exe\` (x64) or \`qemu-system-aarch64.exe\` (ARM64) from the extracted folder root (exes sit at the top level, no \`bin/\`). No installer/admin needed."
             echo "- Linux built on a digest-pinned container (glibc ${{ needs.setup.outputs.glibc_floor }} floor; see BUILD-INFO-*.txt for the exact image digest and toolchain); macOS adhoc-signed for local HVF (\`xattr -d com.apple.quarantine\` may be needed after download); Windows is SDL-only (no GTK assets), exes + DLLs at the zip root."
             echo "- Each archive is accompanied by a \`BUILD-INFO-<platform>.txt\` provenance record (commit, runner image, compiler, container digest)."
+            if [[ -f "${RUNNER_TEMP}/upstream/upstream-notes.md" ]]; then
+              echo
+              echo "---"
+              echo
+              cat "${RUNNER_TEMP}/upstream/upstream-notes.md"
+            fi
           } > "${RUNNER_TEMP}/release-body.md"
       - uses: softprops/action-gh-release@v2
         with:
