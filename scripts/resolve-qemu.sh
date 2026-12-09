@@ -17,8 +17,8 @@ resolve_latest() {
 }
 
 if [[ "$WANT" != "auto" && -n "$WANT" ]]; then
-  if [[ ! "$WANT" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    echo "error: qemu_version must be 'auto' or X.Y.Z, got '$WANT'" >&2
+  if [[ ! "$WANT" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?([.-][A-Za-z0-9]+)*$ ]]; then
+    echo "error: qemu_version must be 'auto' or X.Y[.Z][-suffix], got '$WANT'" >&2
     exit 1
   fi
   VER="$WANT"

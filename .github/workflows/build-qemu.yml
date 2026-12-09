@@ -65,7 +65,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: v
-        run: bash scripts/resolve-qemu.sh "${{ inputs.qemu_version || 'auto' }}"
+        env:
+          RESOLVE_WANT: ${{ inputs.qemu_version || 'auto' }}
+        run: bash scripts/resolve-qemu.sh "$RESOLVE_WANT"
       - id: check
         env:
           GH_TOKEN: ${{ github.token }}
@@ -78,6 +80,27 @@ jobs:
           else
             echo "is_new=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Fetch upstream release notes
+        id: notes
+        # Seconds-long, runs before the multi-hour matrix so notes can be
+        # previewed via the resolve artifact without waiting for builds.
+        # Best-effort: emits a link-only snippet rather than failing.
+        # PRs touching pipeline files preview it here; edits confined to
+        # the notes scripts are covered by test-upstream-notes.yml.
+        # Skipped on no-change schedule runs.
+        if: github.event_name != 'schedule' || steps.check.outputs.is_new == 'true'
+        continue-on-error: true
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: bash scripts/fetch-upstream-notes.sh qemu "$VERSION" --out upstream-notes.md
+      - uses: actions/upload-artifact@v4
+        # Only upload notes actually produced above: no warnings on
+        # skipped/failed fetch, and no stale file from a previous step.
+        if: steps.notes.outcome == 'success' && hashFiles('upstream-notes.md') != ''
+        with:
+          name: upstream-notes-qemu
+          path: upstream-notes.md
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: qemu-tarball
@@ -263,6 +286,11 @@ jobs:
           pattern: dist-*
           merge-multiple: true
           path: dist
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: upstream-notes-qemu
+          path: ${{ runner.temp }}/upstream
       - run: |
           cd dist
           sha256sum * > SHA256SUMS.txt
@@ -286,7 +314,12 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "name=$title" >> "$GITHUB_OUTPUT"
           {
-            echo 'body<<RELEASE_BODY_EOF'
+            if [[ -f "${RUNNER_TEMP}/upstream/upstream-notes.md" ]]; then
+              cat "${RUNNER_TEMP}/upstream/upstream-notes.md"
+              echo
+              echo "---"
+              echo
+            fi
             if [[ -n "$SQUASH_MSG" ]]; then
               # Squash-merged PR title+body: what changed and why.
               echo "$SQUASH_MSG"
@@ -302,11 +335,10 @@ jobs:
             echo "- Layout: extract and run: Linux/macOS \`./qemu-portable/bin/qemu-system-<arch> --version\` (x86_64 on Intel, aarch64 on ARM); Windows \`qemu-system-x86_64.exe\` (x64) or \`qemu-system-aarch64.exe\` (ARM64) from the extracted folder root (exes sit at the top level, no \`bin/\`). No installer/admin needed."
             echo "- Linux built on a digest-pinned container (glibc ${{ needs.setup.outputs.glibc_floor }} floor; see BUILD-INFO-*.txt for the exact image digest and toolchain); macOS adhoc-signed for local HVF (\`xattr -d com.apple.quarantine\` may be needed after download); Windows is SDL-only (no GTK assets), exes + DLLs at the zip root."
             echo "- Each archive is accompanied by a \`BUILD-INFO-<platform>.txt\` provenance record (commit, runner image, compiler, container digest)."
-            echo RELEASE_BODY_EOF
-          } >> "$GITHUB_OUTPUT"
+          } > "${RUNNER_TEMP}/release-body.md"
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: ${{ steps.meta.outputs.name }}
-          body: ${{ steps.meta.outputs.body }}
+          body_path: ${{ runner.temp }}/release-body.md
           files: dist/*
