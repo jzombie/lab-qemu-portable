@@ -13,12 +13,14 @@ on:
       - "scripts/fetch-upstream-notes.sh"
       - "scripts/upstream-notes-convert.py"
       - "scripts/test-upstream-notes.sh"
+      - "scripts/publish-upstream-notes.sh"
   pull_request:
     paths:
       - ".github/workflows/test-upstream-notes.yml"
       - "scripts/fetch-upstream-notes.sh"
       - "scripts/upstream-notes-convert.py"
       - "scripts/test-upstream-notes.sh"
+      - "scripts/publish-upstream-notes.sh"
 
 permissions:
   contents: read
