@@ -1,0 +1,32 @@
+name: test-upstream-notes
+
+# Offline fixture-driven tests for the upstream-notes scripts. Runs in
+# seconds with no network and no build matrix: safe to trigger on any edit
+# to the notes scripts themselves. The QEMU/wimlib/drivers pipelines
+# deliberately do NOT trigger on these files (notes don't affect binaries;
+# they take effect on the next pipeline run).
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/test-upstream-notes.yml"
+      - "scripts/fetch-upstream-notes.sh"
+      - "scripts/upstream-notes-convert.py"
+      - "scripts/test-upstream-notes.sh"
+  pull_request:
+    paths:
+      - ".github/workflows/test-upstream-notes.yml"
+      - "scripts/fetch-upstream-notes.sh"
+      - "scripts/upstream-notes-convert.py"
+      - "scripts/test-upstream-notes.sh"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Offline notes tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/test-upstream-notes.sh

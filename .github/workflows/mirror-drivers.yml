@@ -63,6 +63,29 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: bash scripts/mirror-virtio.sh dist/drivers
+      - name: Fetch upstream driver release notes
+        id: notes
+        # Seconds-long: matches the mirrored stable build (recorded in
+        # SOURCES.txt by mirror-virtio.sh) to its kvm-guest-drivers-windows
+        # GitHub release notes. The build is pinned from the mirror step, so
+        # the lookup cannot race a live stable-virtio promotion.
+        # Best-effort: link-only snippet, never fails.
+        # PRs touching pipeline files preview it here; edits confined to
+        # the notes scripts are covered by test-upstream-notes.yml.
+        # Skipped on no-change schedule runs.
+        if: github.event_name != 'schedule' || needs.resolve.outputs.is_new == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BUILD="$(grep -E '^stable_build=' dist/drivers/SOURCES.txt | cut -d= -f2 || true)"
+          if [[ -n "$BUILD" ]]; then
+            bash scripts/fetch-upstream-notes.sh virtio --build "$BUILD" --out upstream-notes.md
+          else
+            # Fail closed: never attach an unverified live listing's notes to
+            # the mirrored ISO; emit the link-only snippet instead.
+            bash scripts/fetch-upstream-notes.sh virtio --no-scrape --out upstream-notes.md
+          fi
       - id: p
         # PR runs validate only (fetch + magic + sha256); publishing happens
         # on main/schedule/dispatch for new dates, or when forced.
@@ -79,6 +102,13 @@ jobs:
           name: drivers
           path: dist/drivers/*
           if-no-files-found: error
+      - name: Upload upstream notes
+        if: steps.notes.outcome == 'success' && hashFiles('upstream-notes.md') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: upstream-notes-drivers
+          path: upstream-notes.md
+          if-no-files-found: ignore
 
   release:
     name: Release driver pack
@@ -93,6 +123,11 @@ jobs:
         with:
           name: drivers
           path: dist
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: upstream-notes-drivers
+          path: ${{ runner.temp }}/upstream
       - id: meta
         env:
           BASE_TAG: ${{ needs.resolve.outputs.tag }}
@@ -106,21 +141,26 @@ jobs:
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           {
-            echo 'body<<RELEASE_BODY_EOF'
             if [[ -n "$SQUASH_MSG" ]]; then
               # Squash-merged PR title+body: what changed and why.
               echo "$SQUASH_MSG"
               echo
               echo "---"
+              echo
             fi
             echo "Verified mirror of the virtio-win driver ISO (\`virtio-win.iso\` + \`virtio-win.iso.sha256\` + \`SOURCES.txt\`) rsynced from fedorapeople \`stable-virtio\`."
             echo "For headless Windows installs: attach as a second cdrom alongside the installer ISO and your \`Autounattend.xml\` drive."
             echo "Drop-in replacement for fetching from upstream at install time."
-            echo RELEASE_BODY_EOF
-          } >> "$GITHUB_OUTPUT"
+            if [[ -f "${RUNNER_TEMP}/upstream/upstream-notes.md" ]]; then
+              echo
+              echo "---"
+              echo
+              cat "${RUNNER_TEMP}/upstream/upstream-notes.md"
+            fi
+          } > "${RUNNER_TEMP}/release-body.md"
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: virtio-win driver pack (${{ steps.meta.outputs.tag }})
-          body: ${{ steps.meta.outputs.body }}
+          body_path: ${{ runner.temp }}/release-body.md
           files: dist/*

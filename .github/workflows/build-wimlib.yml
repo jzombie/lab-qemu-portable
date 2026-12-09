@@ -59,7 +59,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: v
-        run: bash scripts/resolve-wimlib.sh "${{ inputs.wimlib_version || 'auto' }}"
+        env:
+          RESOLVE_WANT: ${{ inputs.wimlib_version || 'auto' }}
+        run: bash scripts/resolve-wimlib.sh "$RESOLVE_WANT"
       - id: check
         env:
           GH_TOKEN: ${{ github.token }}
@@ -73,6 +75,29 @@ jobs:
           else
             echo "is_new=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Fetch upstream release notes
+        id: notes
+        # Seconds-long, runs before the matrix so notes can be previewed
+        # via the resolve artifact without waiting for builds. Reads
+        # NEWS.md from the just-downloaded tarball (explicit path), so
+        # notes always match the built source. Best-effort: link-only
+        # snippet, never fails.
+        # PRs touching pipeline files preview it here; edits confined to
+        # the notes scripts are covered by test-upstream-notes.yml.
+        # Skipped on no-change schedule runs.
+        if: github.event_name != 'schedule' || steps.check.outputs.is_new == 'true'
+        continue-on-error: true
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: bash scripts/fetch-upstream-notes.sh wimlib "$VERSION" --tarball "wimlib-${VERSION}.tar.gz" --out upstream-notes.md
+      - uses: actions/upload-artifact@v4
+        # Only upload notes actually produced above: no warnings on
+        # skipped/failed fetch, and no stale file from a previous step.
+        if: steps.notes.outcome == 'success' && hashFiles('upstream-notes.md') != ''
+        with:
+          name: upstream-notes-wimlib
+          path: upstream-notes.md
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: wimlib-tarball
@@ -234,6 +259,11 @@ jobs:
           pattern: dist-wimlib-*
           merge-multiple: true
           path: dist
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: upstream-notes-wimlib
+          path: ${{ runner.temp }}/upstream
       - run: |
           cd dist
           sha256sum * > SHA256SUMS.txt
@@ -256,23 +286,28 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "name=$title" >> "$GITHUB_OUTPUT"
           {
-            echo 'body<<RELEASE_BODY_EOF'
             if [[ -n "$SQUASH_MSG" ]]; then
               # Squash-merged PR title+body: what changed and why.
               echo "$SQUASH_MSG"
               echo
               echo "---"
+              echo
             fi
             echo "Portable zero-install wimlib ${VER} (wimlib-imagex + bundled libs)."
             echo "Overlays onto qemu-portable: copy \`bin/wimlib-imagex\` (Linux/macOS) or \`wimlib-imagex.exe\` (Windows, extracted folder root with no \`bin/\`) next to the qemu binaries."
             echo "Built from pinned source (https://wimlib.net/downloads); no admin/install needed."
             echo "macOS adhoc-signed (\`xattr -cr\` may be needed after download)."
             echo "Each archive ships with a \`BUILD-INFO-wimlib-<platform>.txt\` provenance record."
-            echo RELEASE_BODY_EOF
-          } >> "$GITHUB_OUTPUT"
+            if [[ -f "${RUNNER_TEMP}/upstream/upstream-notes.md" ]]; then
+              echo
+              echo "---"
+              echo
+              cat "${RUNNER_TEMP}/upstream/upstream-notes.md"
+            fi
+          } > "${RUNNER_TEMP}/release-body.md"
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: ${{ steps.meta.outputs.name }}
-          body: ${{ steps.meta.outputs.body }}
+          body_path: ${{ runner.temp }}/release-body.md
           files: dist/*
