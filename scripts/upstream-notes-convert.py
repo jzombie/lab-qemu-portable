@@ -3,14 +3,19 @@
 
 Subcommands (all offline, file-based so payloads never transit via argv):
   qemu <wiki_json_file> <max_chars> <source_url>
-  wimlib <news_file> <full_version> <max_chars>
+  wimlib <news_file> <full_version> <max_chars> [bare]
   virtio-pick <listing_html_file> <releases_json_file> <item_out_file> [hint_build]
-  virtio <release_json_file> <max_chars>
+  virtio <release_json_file> <max_chars> [bare]
 
 Prints the converted notes body to stdout. Appends a truncation notice only
 when truncation actually occurred. Exits 3 when the expected content is not
 found (caller maps this to a best-effort link-only snippet, or a hard error
 under --strict). Exits 2 on bad CLI usage.
+
+Bare mode (wimlib/virtio trailing "bare" arg) emits only the upstream
+content: wimlib keeps the original "## Version X" header line, virtio keeps
+upstream heading levels (no demotion), and neither appends a truncation
+notice. For nesting under a wrapper H2, omit "bare" (default).
 """
 import json
 import re
@@ -21,7 +26,7 @@ VIRTIO_REPO = "virtio-win/kvm-guest-drivers-windows"
 VIRTIO_URL = "https://github.com/" + VIRTIO_REPO
 
 
-def convert_wikitext(t):
+def convert_wikitext(t, bare=False):
     # Scrub raw NULs so input can never collide with mask sentinel tokens.
     t = t.replace("\x00", "")
     # Mask spans where line-level rules must not apply: preformatted blocks
@@ -152,9 +157,13 @@ def convert_wikitext(t):
         out.append(line)
     t = "\n".join(out)
 
-    # Headings: = h1 = ... -> markdown '#'.
+    # Headings: = h1 = ... -> markdown '#'. Wrapped mode demotes one
+    # level to nest beneath the wrapper's H2; bare mode keeps upstream
+    # levels verbatim.
     def hd(m):
         level = len(m.group(1))
+        if bare:
+            return "#" * min(level, 6) + " " + m.group(2).strip()
         return "#" * min(level + 1, 6) + " " + m.group(2).strip()
     t = re.sub(r"^(=+)\s*(.*?)\s*\1\s*$", hd, t, flags=re.M)
 
@@ -276,7 +285,7 @@ def truncate_chars(t, max_chars, notice=""):
     return out, True
 
 
-def cmd_qemu(json_path, max_chars, url):
+def cmd_qemu(json_path, max_chars, url, bare=False):
     try:
         with open(json_path, encoding="utf-8", errors="replace") as f:
             d = json.load(f)
@@ -286,13 +295,17 @@ def cmd_qemu(json_path, max_chars, url):
     except (OSError, ValueError, KeyError) as e:
         print("error: cannot parse wiki JSON: %s" % e, file=sys.stderr)
         return 3
-    notice = "\n\n_Truncated for length — full notes: %s_" % url
-    body, _ = truncate_chars(convert_wikitext(t), max_chars, notice)
+    if bare:
+        # Pure upstream content only: no truncation-notice filler.
+        body, _ = truncate_chars(convert_wikitext(t, bare=True), max_chars, "")
+    else:
+        notice = "\n\n_Truncated for length — full notes: %s_" % url
+        body, _ = truncate_chars(convert_wikitext(t), max_chars, notice)
     print(body)
     return 0
 
 
-def cmd_wimlib(news_path, ver, max_chars):
+def cmd_wimlib(news_path, ver, max_chars, bare=False):
     try:
         with open(news_path, encoding="utf-8", errors="replace") as f:
             news = f.read().replace("\r", "")
@@ -301,20 +314,26 @@ def cmd_wimlib(news_path, ver, max_chars):
         return 3
     # Header may carry trailing notes, e.g. "## Version 1.14.5 (2026-01-30)".
     # The wrapper already emits its own H2, so return only the section body.
+    # Bare mode keeps the original upstream header line instead.
     pat = re.compile(r"^## Version " + re.escape(ver) + r"(?=[\s(:]|$).*$",
                      re.M)
     m = pat.search(news)
     if not m:
         print("error: no '## Version %s' section" % ver, file=sys.stderr)
         return 3
+    header = m.group(0).strip()
     after = news[m.end():]
     nxt = re.search(r"^## Version ", after, flags=re.M)
     body = (after[:nxt.start()] if nxt else after).strip()
     if not body:
         print("error: empty '## Version %s' section" % ver, file=sys.stderr)
         return 3
-    notice = "\n\n_Truncated for length — see the full NEWS.md in the source._"
-    body, _ = truncate_chars(body, max_chars, notice)
+    if bare:
+        # Pure upstream section only: no truncation notice filler.
+        body, _ = truncate_chars(header + "\n\n" + body, max_chars, "")
+    else:
+        notice = "\n\n_Truncated for length — see the full NEWS.md in the source._"
+        body, _ = truncate_chars(body, max_chars, notice)
     print(body)
     return 0
 
@@ -418,13 +437,15 @@ def cmd_virtio_pick(listing_path, releases_path, item_out, hint_build):
     return 0
 
 
-def cmd_virtio(release_path, max_chars):
+def cmd_virtio(release_path, max_chars, bare=False):
     """Sanitize one matched GitHub release item into a notes snippet.
 
     External @mentions are code-quoted (publishing them raw would spam
     upstream developers with notifications), bare #123 refs are scoped to
     the upstream repo (else they autolink to unrelated local issues), and
-    avatar/reaction noise is dropped.
+    avatar/reaction noise is dropped. Wrapped mode demotes every ATX level
+    by one to nest beneath the wrapper's H2; bare mode keeps upstream
+    heading levels and appends no truncation notice.
     """
     try:
         with open(release_path, encoding="utf-8") as f:
@@ -495,8 +516,10 @@ def cmd_virtio(release_path, max_chars):
         line = ISSUE_RE.sub(r"\1%s#\2" % VIRTIO_REPO, line)
         # Code-quote mentions so release publication notifies nobody.
         line = MENTION_RE.sub(r"`@\1`", line)
-        # Nest beneath the wrapper's H2: demote every ATX level by one.
-        line = re.sub(r"^(#{1,5})(\s)", r"#\1\2", line)
+        # Wrapped mode nests beneath the wrapper's H2: demote every ATX
+        # level by one. Bare mode keeps upstream levels verbatim.
+        if not bare:
+            line = re.sub(r"^(#{1,5})(\s)", r"#\1\2", line)
         lines.append(line)
     text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
@@ -508,8 +531,12 @@ def cmd_virtio(release_path, max_chars):
               file=sys.stderr)
         return 3
     url = rel.get("html_url") or ""
-    notice = ("\n\n_Truncated for length — full notes: %s_" % url) if url else ""
-    text, _ = truncate_chars(text, max_chars, notice)
+    if bare:
+        # Pure upstream content only: no truncation-notice filler.
+        text, _ = truncate_chars(text, max_chars, "")
+    else:
+        notice = ("\n\n_Truncated for length — full notes: %s_" % url) if url else ""
+        text, _ = truncate_chars(text, max_chars, notice)
     print(text)
     return 0
 
@@ -521,17 +548,27 @@ def main():
     cmd = sys.argv[1]
     args = sys.argv[2:]
     if cmd == "qemu":
-        if len(args) != 3:
-            print("usage: qemu <wiki_json> <max_chars> <source_url>",
+        if len(args) not in (3, 4):
+            print("usage: qemu <wiki_json> <max_chars> <source_url> [bare]",
                   file=sys.stderr)
             return 2
-        path, maxc, url = args
+        path, maxc, url = args[:3]
+        if len(args) == 4 and args[3] != "bare":
+            print("usage: qemu <wiki_json> <max_chars> <source_url> [bare]",
+                  file=sys.stderr)
+            return 2
+        bare = len(args) == 4
     elif cmd == "wimlib":
-        if len(args) != 3:
-            print("usage: wimlib <news_file> <version> <max_chars>",
+        if len(args) not in (3, 4):
+            print("usage: wimlib <news_file> <version> <max_chars> [bare]",
                   file=sys.stderr)
             return 2
-        path, ver, maxc = args
+        path, ver, maxc = args[:3]
+        if len(args) == 4 and args[3] != "bare":
+            print("usage: wimlib <news_file> <version> <max_chars> [bare]",
+                  file=sys.stderr)
+            return 2
+        bare = len(args) == 4
     elif cmd == "virtio-pick":
         if len(args) not in (3, 4):
             print("usage: virtio-pick <listing> <releases_json>"
@@ -540,10 +577,14 @@ def main():
         listing, releases, item_out = args[:3]
         hint = args[3] if len(args) == 4 else ""
     elif cmd == "virtio":
-        if len(args) != 2:
-            print("usage: virtio <release_json> <max_chars>", file=sys.stderr)
+        if len(args) not in (2, 3):
+            print("usage: virtio <release_json> <max_chars> [bare]", file=sys.stderr)
             return 2
-        path, maxc = args
+        path, maxc = args[:2]
+        if len(args) == 3 and args[2] != "bare":
+            print("usage: virtio <release_json> <max_chars> [bare]", file=sys.stderr)
+            return 2
+        bare = len(args) == 3
     else:
         print("unknown subcommand (want qemu|wimlib|virtio-pick|virtio)",
               file=sys.stderr)
@@ -555,12 +596,12 @@ def main():
             print("usage error: max_chars must be an integer", file=sys.stderr)
             return 2
     if cmd == "qemu":
-        return cmd_qemu(path, maxc, url)
+        return cmd_qemu(path, maxc, url, bare)
     if cmd == "wimlib":
-        return cmd_wimlib(path, ver, maxc)
+        return cmd_wimlib(path, ver, maxc, bare)
     if cmd == "virtio-pick":
         return cmd_virtio_pick(listing, releases, item_out, hint)
-    return cmd_virtio(path, maxc)
+    return cmd_virtio(path, maxc, bare)
 
 
 if __name__ == "__main__":

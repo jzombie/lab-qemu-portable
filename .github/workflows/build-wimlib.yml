@@ -89,14 +89,16 @@ jobs:
         continue-on-error: true
         env:
           VERSION: ${{ steps.v.outputs.version }}
-        run: bash scripts/fetch-upstream-notes.sh wimlib "$VERSION" --tarball "wimlib-${VERSION}.tar.gz" --out upstream-notes.md
+        run: bash scripts/fetch-upstream-notes.sh wimlib "$VERSION" --tarball "wimlib-${VERSION}.tar.gz" --out upstream-notes.md --bare-out upstream-notes-bare.md
       - uses: actions/upload-artifact@v4
         # Only upload notes actually produced above: no warnings on
         # skipped/failed fetch, and no stale file from a previous step.
         if: steps.notes.outcome == 'success' && hashFiles('upstream-notes.md') != ''
         with:
           name: upstream-notes-wimlib
-          path: upstream-notes.md
+          path: |
+            upstream-notes.md
+            upstream-notes-bare.md
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
@@ -254,6 +256,12 @@ jobs:
     if: needs.setup.outputs.publish == 'true'
     runs-on: ubuntu-latest
     steps:
+      # Credentials are not persisted: the release job only needs the
+      # publish helper script, and must not leave the write-scoped token
+      # in .git/config for third-party actions.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           pattern: dist-wimlib-*
@@ -264,6 +272,11 @@ jobs:
         with:
           name: upstream-notes-wimlib
           path: ${{ runner.temp }}/upstream
+      # Single call site for the shared publish helper (no inline copy
+      # logic to drift between pipelines). Best-effort like every other
+      # upstream-notes step: never block publishing after the matrix.
+      - run: bash scripts/publish-upstream-notes.sh "${RUNNER_TEMP}/upstream" dist
+        continue-on-error: true
       - run: |
           cd dist
           sha256sum * > SHA256SUMS.txt

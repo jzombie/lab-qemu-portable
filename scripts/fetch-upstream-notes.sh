@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Fetch upstream release notes for the already-resolved version.
 # Usage:
-#   fetch-upstream-notes.sh qemu <X.Y.Z> [--out FILE]
-#   fetch-upstream-notes.sh wimlib <X.Y.Z> [--tarball FILE] [--out FILE]
-#   fetch-upstream-notes.sh virtio [--build NNN] [--out FILE]
+#   fetch-upstream-notes.sh qemu <X.Y.Z> [--out FILE] [--bare-out FILE] [--strict]
+#   fetch-upstream-notes.sh wimlib <X.Y.Z> [--tarball FILE] [--out FILE] [--bare-out FILE] [--strict]
+#   fetch-upstream-notes.sh virtio [--build NNN] [--out FILE] [--bare-out FILE] [--strict]
 #
 # qemu:   canonical notes live on the wiki (ChangeLog/M.m, linked from
 #         qemu.org/download "changes"). There is no ChangeLog in the source
@@ -24,6 +24,15 @@
 #         0.1-NNN). Test seams: VIRTIO_LISTING_FILE / VIRTIO_RELEASES_FILE
 #         override single sources with fixtures; VIRTIO_PAGES_DIR (containing
 #         page-*.json) exercises the multi-page merge path offline.
+#         QEMU_JSON_FILE (a saved wiki api.php payload) exercises the QEMU
+#         conversion path offline.
+#
+# --out carries the wrapped snippet for release bodies (own H2 header plus
+# Source/provenance lines around the converted upstream text). --bare-out
+# carries only the pure upstream note (converted body, full length, no
+# header/Source/truncation-notice filler) for re-presentation elsewhere and
+# is written only when the upstream conversion succeeds; link-only fallback
+# stubs never produce a bare file.
 #
 # Best-effort by design: on fetch failure we emit a snippet with just the
 # source link and exit 0, so a missing upstream page never blocks a release.
@@ -36,12 +45,13 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONVERT="$SCRIPT_DIR/upstream-notes-convert.py"
 MAX_CHARS=14000
+BARE_MAX_CHARS=500000
 UA="lab-qemu-portable-ci/1.0"
 VIRTIO_LISTING_URL="${VIRTIO_LISTING_URL:-https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/}"
 VIRTIO_API_BASE="${VIRTIO_API_BASE:-https://api.github.com/repos/virtio-win/kvm-guest-drivers-windows}"
 VIRTIO_RELEASES_PAGE="https://github.com/virtio-win/kvm-guest-drivers-windows/releases"
 
-usage() { echo "usage: $0 qemu|wimlib|virtio [args] [--out FILE] [--strict]" >&2; }
+usage() { echo "usage: $0 qemu|wimlib|virtio [args] [--out FILE] [--bare-out FILE] [--strict]" >&2; }
 
 [[ $# -ge 1 ]] || { usage; exit 2; }
 KIND="$1"; shift
@@ -50,7 +60,7 @@ case "$KIND" in qemu|wimlib|virtio) ;;
   *) usage; echo "error: kind must be qemu|wimlib|virtio, got '$KIND'" >&2; exit 2 ;;
 esac
 
-OUT=""; STRICT="0"; NO_SCRAPE="0"
+OUT=""; BARE_OUT=""; STRICT="0"; NO_SCRAPE="0"
 if [[ "$KIND" == "virtio" ]]; then
   BUILD_HINT=""
   while [[ $# -gt 0 ]]; do
@@ -64,6 +74,9 @@ if [[ "$KIND" == "virtio" ]]; then
       --out)
         [[ $# -ge 2 && -n "${2:-}" ]] || { usage; echo "error: --out needs a value" >&2; exit 2; }
         OUT="$2"; shift 2 ;;
+      --bare-out)
+        [[ $# -ge 2 && -n "${2:-}" ]] || { usage; echo "error: --bare-out needs a value" >&2; exit 2; }
+        BARE_OUT="$2"; shift 2 ;;
       --strict) STRICT="1"; shift ;;
       --stdout) OUT=""; shift ;;
       *) usage; echo "error: unknown arg: $1" >&2; exit 2 ;;
@@ -84,6 +97,9 @@ else
       --out)
         [[ $# -ge 2 && -n "${2:-}" ]] || { usage; echo "error: --out needs a value" >&2; exit 2; }
         OUT="$2"; shift 2 ;;
+      --bare-out)
+        [[ $# -ge 2 && -n "${2:-}" ]] || { usage; echo "error: --bare-out needs a value" >&2; exit 2; }
+        BARE_OUT="$2"; shift 2 ;;
       --strict) STRICT="1"; shift ;;
       --stdout) OUT=""; shift ;;
       *) usage; echo "error: unknown arg: $1" >&2; exit 2 ;;
@@ -99,46 +115,88 @@ fail_soft() { # fail_soft <message>
 
 WORKDIR="$(mktemp -d)"
 STAGE_FILE=""
-trap 'rm -rf "$WORKDIR"; [ -n "$STAGE_FILE" ] && rm -f "$STAGE_FILE"' EXIT
+trap 'rm -rf "$WORKDIR"; [ -n "$STAGE_FILE" ] && rm -f "$STAGE_FILE"; true' EXIT
+
+# validate_out_dirs: fail fast (exit 2, before any network or conversion
+# work) when --out/--bare-out point into a nonexistent directory, so a bad
+# --out path can never exit 2 after --bare-out was already written to disk.
+validate_out_dirs() {
+  local dir
+  if [[ -n "$OUT" ]]; then
+    dir="$(dirname "$OUT")"
+    [[ -n "$dir" && -d "$dir" ]] \
+      || { echo "error: --out directory does not exist: $dir" >&2; exit 2; }
+  fi
+  if [[ -n "$BARE_OUT" ]]; then
+    dir="$(dirname "$BARE_OUT")"
+    [[ -n "$dir" && -d "$dir" ]] \
+      || { echo "error: --bare-out directory does not exist: $dir" >&2; exit 2; }
+  fi
+}
+
+# emit_to <content-file> <dest>: atomically write content to dest. Staging
+# lives in the destination directory (same filesystem, so mv is an atomic
+# rename) and is tracked for EXIT-trap cleanup, so an interrupted run can
+# never leak a partial file at the destination.
+emit_to() {
+  local src="$1" dest="$2" dir
+  dir="$(dirname "$dest")"
+  [[ -n "$dir" && -d "$dir" ]] \
+    || { echo "error: destination directory does not exist: $dir" >&2; exit 2; }
+  STAGE_FILE="$(mktemp "$dir/.notes.XXXXXX")"
+  cat "$src" > "$STAGE_FILE"
+  mv -f "$STAGE_FILE" "$dest"
+  STAGE_FILE=""
+  echo "wrote $dest ($(wc -c < "$dest") bytes)" >&2
+}
 
 # emit_file <content-file>: print assembled snippet to stdout or atomically
-# to $OUT. Staging lives in the destination directory (same filesystem, so
-# mv is an atomic rename) and is tracked for EXIT-trap cleanup, so an
-# interrupted run can never leak a partial file at the destination.
+# to $OUT (single staging path via emit_to).
 emit_file() {
   local src="$1"
   if [[ -z "$OUT" ]]; then
     cat "$src"
     return 0
   fi
-  local dir
-  dir="$(dirname "$OUT")"
-  [[ -n "$dir" && -d "$dir" ]] \
-    || { echo "error: --out directory does not exist: $dir" >&2; exit 2; }
-  STAGE_FILE="$(mktemp "$dir/.notes.XXXXXX")"
-  cat "$src" > "$STAGE_FILE"
-  mv -f "$STAGE_FILE" "$OUT"
-  STAGE_FILE=""
-  echo "wrote $OUT ($(wc -c < "$OUT") bytes)" >&2
+  emit_to "$src" "$OUT"
 }
 
+validate_out_dirs
+
 qemu_notes() {
-  local ver="$1" mm mm_enc url api tmp_json tmp_body wrap
+  local ver="$1" mm mm_enc url api tmp_json tmp_body tmp_bare wrap
   # Strip pre-release suffixes first: 10.0.0-rc1 -> 10.0, never ChangeLog/10.0-rc1.
   mm="$(echo "${ver%%[-+]*}" | cut -d. -f1,2)"
   url="https://wiki.qemu.org/ChangeLog/${mm}"
   # Quote the page title for the API; mm is numeric but encode anyway.
   mm_enc="$(python3 -c 'import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1], safe=""))' "$mm")"
   api="https://wiki.qemu.org/api.php?action=parse&page=ChangeLog/${mm_enc}&prop=wikitext&format=json"
-  tmp_json="$WORKDIR/qemu.json"; tmp_body="$WORKDIR/qemu.md"; wrap="$WORKDIR/qemu.wrap"
+  tmp_json="$WORKDIR/qemu.json"; tmp_body="$WORKDIR/qemu.md"; tmp_bare="$WORKDIR/qemu.bare.md"; wrap="$WORKDIR/qemu.wrap"
+  # Offline seam: QEMU_JSON_FILE (a saved wiki api.php payload) exercises
+  # the conversion path with no network, mirroring the VIRTIO_* seams.
+  have_json="0"
+  if [[ -n "${QEMU_JSON_FILE:-}" ]]; then
+    if cp "${QEMU_JSON_FILE}" "$tmp_json" 2>/dev/null; then have_json="1"; fi
+  elif curl -fsSL --max-time 30 -H "User-Agent: ${UA}" "$api" -o "$tmp_json" 2>/dev/null; then
+    have_json="1"
+  fi
   {
     echo "## Upstream QEMU ${ver} release notes"
     echo
     echo "Source: ${url} (ChangeLog/${mm} covers the ${mm}.x series)"
     echo
-    if curl -fsSL --max-time 30 -H "User-Agent: ${UA}" "$api" -o "$tmp_json" \
+    if [[ "$have_json" == "1" ]] \
       && python3 "$CONVERT" qemu "$tmp_json" "$MAX_CHARS" "$url" > "$tmp_body"; then
       cat "$tmp_body"
+      if [[ -n "$BARE_OUT" ]]; then
+        # Pure upstream note at full length (upstream heading levels kept,
+        # no wrapper, no notice).
+        if python3 "$CONVERT" qemu "$tmp_json" "$BARE_MAX_CHARS" "$url" bare > "$tmp_bare"; then
+          emit_to "$tmp_bare" "$BARE_OUT"
+        else
+          fail_soft "could not render bare upstream QEMU notes"
+        fi
+      fi
     else
       fail_soft "upstream QEMU notes unavailable; see ${url}"
       echo "Upstream notes unavailable at build time; see ${url}."
@@ -154,7 +212,7 @@ wimlib_notes() {
   if [[ "$explicit" == "0" ]]; then
     tarball="$default_tarball"
   fi
-  tmp_news="$WORKDIR/wimlib-news.md"; tmp_body="$WORKDIR/wimlib.md"; wrap="$WORKDIR/wimlib.wrap"
+  tmp_news="$WORKDIR/wimlib-news.md"; tmp_body="$WORKDIR/wimlib.md"; tmp_bare="$WORKDIR/wimlib.bare.md"; wrap="$WORKDIR/wimlib.wrap"
   if [[ -n "$tarball" && -f "$tarball" ]]; then
     # -xO (no -z/-j/-J): auto-detects gzip/xz/bzip2 by magic.
     if tar -xOf "$tarball" "wimlib-${ver}/NEWS.md" > "$tmp_news" 2>/dev/null; then
@@ -198,6 +256,15 @@ wimlib_notes() {
     if [[ "$used_tarball" != "unavailable" && -s "$tmp_news" ]] \
       && python3 "$CONVERT" wimlib "$tmp_news" "$ver" "$MAX_CHARS" > "$tmp_body"; then
       cat "$tmp_body"
+      if [[ -n "$BARE_OUT" ]]; then
+        # Pure upstream section at full length (keeps its own header,
+        # no wrapper, no notice).
+        if python3 "$CONVERT" wimlib "$tmp_news" "$ver" "$BARE_MAX_CHARS" bare > "$tmp_bare"; then
+          emit_to "$tmp_bare" "$BARE_OUT"
+        else
+          fail_soft "could not render bare upstream wimlib notes"
+        fi
+      fi
     else
       # Single warning: the root failure (missing tarball / failed fetch)
       # was already reported above; only warn here for a present-but-blank
@@ -257,7 +324,7 @@ EOF
 
 virtio_notes() {
   local hint="$1" listing="$WORKDIR/stable.html" rels="$WORKDIR/releases.json"
-  local item="$WORKDIR/item.json" tmp_body="$WORKDIR/virtio.md" wrap="$WORKDIR/virtio.wrap"
+  local item="$WORKDIR/item.json" tmp_body="$WORKDIR/virtio.md" tmp_bare="$WORKDIR/virtio.bare.md" wrap="$WORKDIR/virtio.wrap"
   local have_listing="0" have_rels="0" pick build tag url page count
   local pages=()
   if [[ "$NO_SCRAPE" == "1" && -z "$hint" ]]; then
@@ -328,6 +395,15 @@ virtio_notes() {
         echo
         if python3 "$CONVERT" virtio "$item" "$MAX_CHARS" > "$tmp_body"; then
           cat "$tmp_body"
+          if [[ -n "$BARE_OUT" ]]; then
+            # Pure upstream release body at full length (upstream heading
+            # levels kept, no wrapper, no notice).
+            if python3 "$CONVERT" virtio "$item" "$BARE_MAX_CHARS" bare > "$tmp_bare"; then
+              emit_to "$tmp_bare" "$BARE_OUT"
+            else
+              fail_soft "could not render bare ${tag} notes"
+            fi
+          fi
         else
           fail_soft "could not convert ${tag} notes; see ${url:-$VIRTIO_RELEASES_PAGE}"
           echo "Upstream notes unavailable at build time; see ${url:-$VIRTIO_RELEASES_PAGE}."

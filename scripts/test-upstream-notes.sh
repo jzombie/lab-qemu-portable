@@ -483,6 +483,119 @@ EOF
   [[ "$out" == *"# not a list"* && "$out" != *'\# not a list'* ]] && ok "qemu fence raw, no escapes" || bad "qemu double-escape: $out"
 else bad "qemu double-mask convert failed"; fi
 
+# 30. --bare-out carries only the pure upstream note (no wrapper filler).
+# wimlib converter: bare keeps the original version header, wrapped strips it.
+if out="$(python3 "$CONVERT" wimlib "$D/news.md" 1.14.5 14000 bare)"; then
+  [[ "$out" == *"## Version 1.14.5"* ]] && ok "wimlib bare keeps header" || bad "wimlib bare header: $out"
+  [[ "$out" != *"_Truncated"* ]] && ok "wimlib bare no notice" || bad "wimlib bare notice"
+else bad "wimlib bare convert failed"; fi
+if python3 "$CONVERT" wimlib "$D/news.md" 1.14.5 14000 bogus 2>/dev/null; then
+  bad "wimlib bogus 4th arg should fail"
+else [[ $? == 2 ]] && ok "wimlib bogus arg exits 2" || bad "wimlib bogus wrong exit $?"; fi
+# qemu converter: bare keeps upstream heading levels, drops the notice.
+if out="$(python3 "$CONVERT" qemu "$D/small.json" 14000 https://example.invalid/cl bare)"; then
+  [[ "$out" == *"# Top"* ]] && ok "qemu bare keeps levels" || bad "qemu bare levels: $out"
+  [[ "$out" != *"## Top"* ]] && ok "qemu bare no demote" || bad "qemu bare demoted"
+else bad "qemu bare convert failed"; fi
+if out="$(python3 "$CONVERT" qemu "$D/big.json" 14000 https://example.invalid/cl bare)"; then
+  [[ "${#out}" -le 14000 ]] && ok "qemu bare cap holds (${#out})" || bad "qemu bare cap: ${#out}"
+  [[ "$out" != *"_Truncated"* ]] && ok "qemu bare no notice" || bad "qemu bare notice leak"
+else bad "qemu bare truncation failed"; fi
+if python3 "$CONVERT" qemu "$D/small.json" 14000 https://example.invalid/cl bogus 2>/dev/null; then
+  bad "qemu bogus 4th arg should fail"
+else [[ $? == 2 ]] && ok "qemu bogus arg exits 2" || bad "qemu bogus wrong exit $?"; fi
+# virtio converter: bare keeps upstream heading levels, wrapped demotes.
+if out="$(python3 "$CONVERT" virtio "$D/vnotify.json" 14000 bare)"; then
+  [[ "$out" == *"## What's Changed"* ]] && ok "virtio bare keeps levels" || bad "virtio bare levels: $out"
+  [[ "$out" != *"### What's Changed"* ]] && ok "virtio bare no demote" || bad "virtio bare demoted"
+else bad "virtio bare convert failed"; fi
+if python3 "$CONVERT" virtio "$D/vnotify.json" 14000 bogus 2>/dev/null; then
+  bad "virtio bogus 3rd arg should fail"
+else [[ $? == 2 ]] && ok "virtio bogus arg exits 2" || bad "virtio bogus wrong exit $?"; fi
+# fetch CLI: --bare-out without a value exits 2.
+if bash "$FETCH" wimlib 1.14.5 --bare-out 2>/dev/null; then bad "bare-out without value should fail"
+else [[ $? == 2 ]] && ok "bare-out without value exits 2" || bad "bare-out wrong exit $?"; fi
+if bash "$FETCH" virtio --bare-out 2>/dev/null; then bad "virtio bare-out without value should fail"
+else [[ $? == 2 ]] && ok "virtio bare-out without value exits 2" || bad "virtio bare-out wrong exit $?"; fi
+# fetch wimlib end-to-end: wrapped carries header+Source, bare is pure.
+# (tarball built in test 8 above.)
+if bash "$FETCH" wimlib 1.14.5 --tarball "$D/wimlib-1.14.5.tar.gz" \
+    --out "$D/wrap.md" --bare-out "$D/bare.md" 2>/dev/null; then
+  grep -q "## Upstream wimlib" "$D/wrap.md" && ok "wimlib wrapped header" || bad "wimlib wrapped header"
+  grep -q "^Source:" "$D/wrap.md" && ok "wimlib wrapped source" || bad "wimlib wrapped source"
+  grep -q "tarball fix" "$D/wrap.md" && ok "wimlib wrapped content (real path)" || bad "wimlib wrapped stubbed"
+  grep -q "tarball fix" "$D/bare.md" && ok "wimlib bare content" || bad "wimlib bare content"
+  grep -q "## Version 1.14.5" "$D/bare.md" && ok "wimlib bare header" || bad "wimlib bare header"
+  grep -q "Upstream wimlib" "$D/bare.md" && bad "wimlib bare wrapper leak" || ok "wimlib bare no wrapper"
+  grep -q "^Source:" "$D/bare.md" && bad "wimlib bare source leak" || ok "wimlib bare no source"
+else bad "fetch wimlib bare failed"; fi
+# fetch virtio end-to-end via fixture seams.
+if VIRTIO_LISTING_FILE="$D/vlisting.html" VIRTIO_RELEASES_FILE="$D/vrel.json" \
+    bash "$FETCH" virtio --out "$D/vwrap.md" --bare-out "$D/vbare.md" 2>/dev/null; then
+  grep -q "## Upstream virtio-win" "$D/vwrap.md" && ok "virtio wrapped header" || bad "virtio wrapped header"
+  grep -q "Stable virtio-win" "$D/vwrap.md" && ok "virtio wrapped stable" || bad "virtio wrapped stable"
+  grep -q "netkvm: fix bug" "$D/vbare.md" && ok "virtio bare content" || bad "virtio bare content"
+  grep -q "Upstream virtio-win" "$D/vbare.md" && bad "virtio bare wrapper leak" || ok "virtio bare no wrapper"
+  grep -q "Stable virtio-win" "$D/vbare.md" && bad "virtio bare stable leak" || ok "virtio bare no stable"
+  grep -q "^Source:" "$D/vbare.md" && bad "virtio bare source leak" || ok "virtio bare no source"
+  grep -q "### What's Changed" "$D/vbare.md" && bad "virtio bare demoted" || ok "virtio bare levels kept"
+else bad "fetch virtio bare failed"; fi
+# fetch qemu end-to-end via the QEMU_JSON_FILE seam (no network).
+python3 - "$D/q.json" <<'EOF'
+import json, sys
+json.dump({"parse": {"title": "ChangeLog/11.1", "pageid": 1,
+           "wikitext": {"*": "= Top =\n# item one\n"}}},
+          open(sys.argv[1], "w"))
+EOF
+if QEMU_JSON_FILE="$D/q.json" \
+    bash "$FETCH" qemu 11.1 --out "$D/qwrap.md" --bare-out "$D/qbare.md" 2>/dev/null; then
+  grep -q "## Upstream QEMU 11.1" "$D/qwrap.md" && ok "qemu wrapped header" || bad "qemu wrapped header"
+  grep -q "^Source:" "$D/qwrap.md" && ok "qemu wrapped source" || bad "qemu wrapped source"
+  grep -q "1. item one" "$D/qbare.md" && ok "qemu bare content" || bad "qemu bare content"
+  grep -q "^# Top" "$D/qbare.md" && ok "qemu bare levels kept" || bad "qemu bare levels"
+  grep -q "Upstream QEMU" "$D/qbare.md" && bad "qemu bare wrapper leak" || ok "qemu bare no wrapper"
+  grep -q "^Source:" "$D/qbare.md" && bad "qemu bare source leak" || ok "qemu bare no source"
+else bad "fetch qemu bare failed"; fi
+# output validation happens before any work: a bad --out dir exits 2
+# without writing --bare-out.
+rm -f "$D/ord-bare.md"
+if bash "$FETCH" wimlib 1.14.5 --tarball "$D/wimlib-1.14.5.tar.gz" \
+    --out /nonexistent-dir-xyz/x.md --bare-out "$D/ord-bare.md" 2>/dev/null; then
+  bad "bad --out dir should exit 2"
+else
+  [[ $? == 2 ]] && ok "bad --out dir exits 2" || bad "bad --out dir wrong exit $?"
+  [[ ! -f "$D/ord-bare.md" ]] && ok "no bare file on --out validation failure" || bad "bare written before --out validated"
+fi
+# failure path: stub produces the wrapped fallback but no bare file.
+rm -f "$D/vbare-none.md"
+if VIRTIO_LISTING_FILE="$D/vlisting.html" VIRTIO_RELEASES_FILE="$D/vrel-nomatch.json" \
+    bash "$FETCH" virtio --out "$D/vwrap-none.md" --bare-out "$D/vbare-none.md" 2>/dev/null; then
+  grep -q "Upstream notes unavailable" "$D/vwrap-none.md" && ok "virtio stub wrapped" || bad "virtio stub wrapped"
+  [[ ! -f "$D/vbare-none.md" ]] && ok "virtio stub writes no bare file" || bad "virtio stub bare leak"
+else bad "virtio stub run should exit 0"; fi
+
+PUB="$SCRIPT_DIR/publish-upstream-notes.sh"
+
+# 31. publish helper: single copy path used by all three release jobs.
+mkdir -p "$D/pub-up" "$D/pub-dist"
+printf '# pure note\n' > "$D/pub-up/upstream-notes-bare.md"
+if bash "$PUB" "$D/pub-up" "$D/pub-dist" 2>/dev/null; then
+  [[ -f "$D/pub-dist/upstream-release-notes.md" ]] && ok "publish copies bare asset" || bad "publish copy missing"
+  grep -q "# pure note" "$D/pub-dist/upstream-release-notes.md" && ok "publish content intact" || bad "publish content"
+else bad "publish helper failed"; fi
+mkdir -p "$D/pub-empty" "$D/pub-dist2" "$D/pub-zero"
+if bash "$PUB" "$D/pub-empty" "$D/pub-dist2" 2>/dev/null; then
+  [[ ! -f "$D/pub-dist2/upstream-release-notes.md" ]] && ok "publish skips missing bare" || bad "publish phantom file"
+else bad "publish missing-bare should exit 0"; fi
+: > "$D/pub-zero/upstream-notes-bare.md"
+if bash "$PUB" "$D/pub-zero" "$D/pub-dist2" 2>/dev/null; then
+  [[ ! -f "$D/pub-dist2/upstream-release-notes.md" ]] && ok "publish skips empty bare" || bad "publish empty asset"
+else bad "publish empty-bare should exit 0"; fi
+if bash "$PUB" 2>/dev/null; then bad "publish without args should fail"
+else [[ $? == 2 ]] && ok "publish no args exits 2" || bad "publish no args wrong exit $?"; fi
+if bash "$PUB" "$D/pub-up" "$D/no-such-dist" 2>/dev/null; then bad "publish missing dist should fail"
+else [[ $? == 2 ]] && ok "publish missing dist exits 2" || bad "publish missing dist wrong exit $?"; fi
+
 echo "---"
 echo "pass=$pass fail=$fail"
 [[ "$fail" == "0" ]]

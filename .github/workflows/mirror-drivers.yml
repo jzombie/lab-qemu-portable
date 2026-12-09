@@ -80,11 +80,11 @@ jobs:
         run: |
           BUILD="$(grep -E '^stable_build=' dist/drivers/SOURCES.txt | cut -d= -f2 || true)"
           if [[ -n "$BUILD" ]]; then
-            bash scripts/fetch-upstream-notes.sh virtio --build "$BUILD" --out upstream-notes.md
+            bash scripts/fetch-upstream-notes.sh virtio --build "$BUILD" --out upstream-notes.md --bare-out upstream-notes-bare.md
           else
             # Fail closed: never attach an unverified live listing's notes to
             # the mirrored ISO; emit the link-only snippet instead.
-            bash scripts/fetch-upstream-notes.sh virtio --no-scrape --out upstream-notes.md
+            bash scripts/fetch-upstream-notes.sh virtio --no-scrape --out upstream-notes.md --bare-out upstream-notes-bare.md
           fi
       - id: p
         # PR runs validate only (fetch + magic + sha256); publishing happens
@@ -107,7 +107,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: upstream-notes-drivers
-          path: upstream-notes.md
+          path: |
+            upstream-notes.md
+            upstream-notes-bare.md
           if-no-files-found: ignore
 
   release:
@@ -119,6 +121,12 @@ jobs:
     if: needs.mirror.outputs.publish == 'true'
     runs-on: ubuntu-latest
     steps:
+      # Credentials are not persisted: the release job only needs the
+      # publish helper script, and must not leave the write-scoped token
+      # in .git/config for third-party actions.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: drivers
@@ -128,6 +136,11 @@ jobs:
         with:
           name: upstream-notes-drivers
           path: ${{ runner.temp }}/upstream
+      # Single call site for the shared publish helper (no inline copy
+      # logic to drift between pipelines). Best-effort like every other
+      # upstream-notes step: never block publishing after the mirror.
+      - run: bash scripts/publish-upstream-notes.sh "${RUNNER_TEMP}/upstream" dist
+        continue-on-error: true
       - id: meta
         env:
           BASE_TAG: ${{ needs.resolve.outputs.tag }}
