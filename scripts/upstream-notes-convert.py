@@ -15,6 +15,7 @@ under --strict). Exits 2 on bad CLI usage.
 import json
 import re
 import sys
+from urllib.parse import urlparse
 
 VIRTIO_REPO = "virtio-win/kvm-guest-drivers-windows"
 VIRTIO_URL = "https://github.com/" + VIRTIO_REPO
@@ -322,6 +323,22 @@ MENTION_RE = re.compile(r"(?<![A-Za-z0-9._`/-])@([A-Za-z0-9]"
                         r"(?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)")
 ISSUE_RE = re.compile(r"(^|[\s(])#(\d+)\b")
 
+AVATAR_HOST = "avatars.githubusercontent.com"
+# Any https? URL in the line whose parsed hostname exactly matches the
+# avatar CDN. Hostname comparison (not substring) so
+# https://evil.example/#avatars.githubusercontent.com never matches.
+_URL_CANDIDATE_RE = re.compile(r"https?://[^\s)\]]+")
+
+
+def _has_avatar_host(line):
+    for m in _URL_CANDIDATE_RE.finditer(line):
+        try:
+            if urlparse(m.group(0)).hostname == AVATAR_HOST:
+                return True
+        except ValueError:
+            continue
+    return False
+
 
 def cmd_virtio_pick(listing_path, releases_path, item_out, hint_build):
     """Find the stable virtio-win build and its matching GitHub release.
@@ -468,7 +485,9 @@ def cmd_virtio(release_path, max_chars):
     lines = []
     for line in text.split("\n"):
         # Contributor avatar galleries and reaction tallies are noise here.
-        if "avatars.githubusercontent.com" in line:
+        # Exact-host match: a mere substring would also drop
+        # https://evil.example/#avatars.githubusercontent.com.
+        if _has_avatar_host(line):
             continue
         if re.match(r"^\d+ (person|people) reacted$", line.strip()):
             continue
