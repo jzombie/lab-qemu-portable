@@ -1,0 +1,16 @@
+# Harness-managed: ephemeral run output stays on disk (the
+# pipeline reads it) but out of git. Pins, the ask memo cache,
+# feedback files, and the rendered book source stay tracked.
+# Whole dirs only, never file globs — the tracked/untracked split
+# is visible from the path alone. Rewritten by every run;
+# do not hand-edit.
+_metadata/transcript/
+_metadata/inventory/
+_metadata/candidate/
+_metadata/build-commit.txt
+book/book.toml
+book/llms.txt
+book/llms-full.txt
+book/html/
+book/mermaid.min.js
+book/mermaid-init.js

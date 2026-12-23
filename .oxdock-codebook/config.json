@@ -1,0 +1,5 @@
+{
+  "description":"Extract-and-run QEMU + wimlib (WHPX/KVM/HVF, no installer, headless-ready) plus virtio-win drivers.",
+  "title":"lab-qemu-portable",
+  "repository": "https://github.com/jzombie/lab-qemu-portable"
+}
