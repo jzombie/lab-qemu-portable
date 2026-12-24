@@ -101,6 +101,62 @@ Per-OS notes:
 - **macOS:** use `-accel hvf` with `qemu-system-aarch64`. Adhoc-signed: browser-downloaded tarballs carry a quarantine flag, clear it with `xattr -cr qemu-portable` (a `curl`/`wget` download has none).
 - **Windows:** exes + DLLs at folder top level (see [Quick start](#quick-start) above).
 
+## Resolver crates (Rust) — locked fetching for consumers
+
+The Rust workspace in `crates/` packages this repo's release resolution so
+consumers (windows-headless, Go/TypeScript/shell pipelines) stop
+re-implementing it. Two layers, one-way dependencies:
+
+- **`github-release-resolver`** — generic library-only core (no QEMU
+  knowledge, no binary): given `owner/repo` + ref (exact tag · `latest` ·
+  latest-by-tag-prefix) + asset selector, it resolves a typed artifact and
+  fetches it through reqwest + reqwest-drive (cached/throttled API +
+  sidecar reads, streaming `CacheBypass` asset downloads hashed on the
+  fly), verifies SHA-256 (trust order: lock entry → API digest →
+  sidecar/`SHA256SUMS` → computed only during an explicit lock/update),
+  caches atomically under an advisory lock, and extracts safely
+  (traversal/symlink/bomb rejecting, setuid-stripping, size-capped).
+- **`lab-qemu-resolver`** — the lab-qemu profile (library + CLI): the three
+  streams (`qemu-v*`, `wimlib-v*`, `drivers-*`), host-target → asset mapping
+  (incl. `UCRT64`/`CLANGARM64`), the established cache layout
+  (`qemu-portable/<tag>/`, `wimlib-portable/<tag>/`, versioned
+  `virtio-win/<tag>/` — legacy windows-headless trees are recognized with
+  zero re-downloads), and `lab-qemu.lock.json` as the trust root.
+
+The mechanism follows windows-headless's downloader: cache root via
+cache-manager (`--cache-dir` → `$LAB_QEMU_CACHE_DIR` → workspace `.cache` →
+OS user cache for `com.jzombie.lab-qemu-portable`, announced as
+`cache: <path> (<source>)`), sentinel reuse for complete trees, and
+fail-closed verification. The committed [`lab-qemu.lock.json`](lab-qemu.lock.json)
+pins one tested combination (`qemu-v11.1.4-77` + `wimlib-v1.14.5-62` +
+`drivers-20261221`) with per-target file/URL/size/SHA-256; regenerate it
+with `lock --update` after canarying a bump.
+
+```bash
+# Consumer / pipeline (locked: zero API calls, fails closed)
+lab-qemu-resolver fetch --locked --json
+lab-qemu-resolver paths --json       # { qemu_system, qemu_img, wimlib_imagex, virtio_iso }
+lab-qemu-resolver verify --locked
+
+# Maintainer lock bump
+lab-qemu-resolver lock --update qemu --pin qemu-v11.1.4   # series -> newest rebuild
+lab-qemu-resolver verify --locked
+
+# Sideload any GitHub artifact with the same machinery
+lab-qemu-resolver gh fetch PowerShell/Win32-OpenSSH@10.0.0.0p2-Preview \
+    --asset OpenSSH-Win64.zip --json
+```
+
+Pins: `latest` = newest of the stream, a bare series (`qemu-v11.1.4`) =
+newest matching rebuild, a rebuild/date tag (`qemu-v11.1.4-77`,
+`drivers-20261221`) = exact; `exact:`/`series:` prefixes override.
+Global options: `--json`, `--locked`, `--cache-dir`, `--target`,
+`--lockfile`, `--token` (`$GITHUB_TOKEN`/`$GH_TOKEN`), `-q`.
+Exit codes distinguish failures for pipelines: `2` usage, `3` resolution,
+`4` download, `5` verification, `6` extraction, `7` io/cache.
+Windows publishes exist in the profile/lock, but Windows-*host*
+provisioning remains untested in windows-headless.
+
 ## Building
 
 Actions → **build-qemu-portable** (or **build-wimlib-portable**) → Run workflow:
@@ -126,4 +182,9 @@ scripts/package-qemu-{linux,macos,windows}.sh / package-wimlib.sh  # portable tr
 scripts/smoke-qemu.sh / smoke-wimlib.sh  # version/accel/firmware/boot checks per build
 scripts/scrub-qemu-firmware.py      # make firmware descriptors location-independent
 scripts/mirror-virtio.sh            # rsync virtio-win ISO + ISO-magic/sha256 verify
+Cargo.toml / Cargo.lock             # virtual Rust workspace (resolver crates)
+crates/github-release-resolver/     # generic GitHub-release resolver library
+crates/lab-qemu-resolver/           # lab-qemu profile library + CLI (src/bin/)
+lab-qemu.lock.json                  # committed tested pin set (lockfile trust root)
+.github/workflows/rust-ci.yml       # path-filtered Rust fmt/clippy/test (3 OSes)
 ```

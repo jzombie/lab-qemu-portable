@@ -1,0 +1,43 @@
+//! `lab-qemu-resolver` — the lab-qemu-portable profile on top of
+//! `github-release-resolver`, plus the `lab-qemu-resolver` CLI.
+//!
+//! The generic core owns the mechanics (given an exact repo/tag/asset:
+//! download -> verify -> cache -> safe-extract). This crate owns the
+//! semantics every consumer would otherwise re-encode:
+//!
+//! * the three independent tag streams in `jzombie/lab-qemu-portable`
+//!   (`qemu-v*`, `wimlib-v*`, `drivers-*`) and their host-target ->
+//!   asset mapping, including the irregular Windows suffixes;
+//! * the established cache layout under a cache-manager root
+//!   (`qemu-portable/<tag>/`, `wimlib-portable/<tag>/`, versioned
+//!   `virtio-win/<tag>/`) with sentinel reuse, so existing
+//!   windows-headless caches are recognized with zero re-downloads;
+//! * `lab-qemu.lock.json`: exact tags per component (one tested
+//!   combination) + per-target file/URL/size/SHA-256 as the trust root
+//!   for zero-API locked fetches, plus a `github` section for generic
+//!   sideloads (e.g. Win32-OpenSSH zips);
+//! * `virtio-win.iso` as a cached file (never extracted), whose live
+//!   `.sha256` sidecar must match the lock/digest hash;
+//! * the Linux glibc >= 2.35 baseline of the portable builds, surfaced
+//!   as verify/preflight checks;
+//! * `paths` locations: `{ qemu_system, qemu_img, wimlib_imagex, virtio_iso }`.
+//!
+//! Cache-root resolution follows windows-headless's `cache.rs` shape via
+//! `cache_manager::CacheResolver`: explicit path, then
+//! `$LAB_QEMU_CACHE_DIR`, then workspace discovery, then the OS user
+//! cache — announced as `cache: <path> (<source>)` by the CLI.
+
+pub mod cache;
+pub mod lockfile;
+pub mod profile;
+pub mod targets;
+
+pub use cache::{announce_cache, cache_root_at, resolve_cache_root, CACHE_DIR_ENV};
+pub use lockfile::{ComponentLock, GithubEntry, LockedArtifact, Lockfile, LOCKFILE_NAME};
+pub use profile::{
+    dest_dir, fetch_live, fetch_locked, gh_dest_dir, gh_locked_artifact, gh_resolve,
+    gh_resolve_ref, glibc_preflight, interpret_pin, locate_paths, parse_gh_spec, resolve_live,
+    update_lock, verify_locked, GhResolved, LocatedPaths, PinSpec, PreflightCheck, ProfileFetch,
+    VerifyCheck, VerifyReport, GLIBC_FLOOR,
+};
+pub use targets::{asset_pattern, Component, HostTarget, RELEASE_REPO};

@@ -1,0 +1,32 @@
+# Virtual workspace only: the repository root remains a shell/distribution
+# repo (builder scripts + workflows), with the Rust resolver crates living
+# under crates/. See crates/github-release-resolver and
+# crates/lab-qemu-resolver.
+[workspace]
+resolver = "2"
+members = [
+    "crates/github-release-resolver",
+    "crates/lab-qemu-resolver",
+]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/jzombie/lab-qemu-portable"
+rust-version = "1.85"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Local-workspace resolution only: the published crates depend on
+# crates.io versions (no path dependencies in member manifests, so
+# `cargo publish` stays clean). Remove this patch once
+# github-release-resolver 0.1.0 is published.
+[patch.crates-io]
+github-release-resolver = { path = "crates/github-release-resolver" }
+
+[profile.release]
+# The resolver CLI downloads multi-hundred-MB artifacts; keep release
+# binaries reasonably optimized but not size-obsessed.
+lto = "thin"

@@ -1,9 +1,17 @@
+# Rust / cargo
+target/
+# cache-manager discovered cache root (dev checkouts)
+.cache/
+
 # QEMU build trees / downloads
 build/
 qemu-*/
 *.tar.xz
 *.tar.gz
 *.zip
+# ...except the resolver's tiny test fixtures
+!crates/github-release-resolver/tests/fixtures/*.tar.xz
+!crates/github-release-resolver/tests/fixtures/*.tar.gz
 prefix/
 stage/
 dist/

@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "repo": "jzombie/lab-qemu-portable",
+  "components": {
+    "qemu": {
+      "tag": "qemu-v11.1.4-77",
+      "targets": {
+        "linux-aarch64": {
+          "file": "qemu-portable-linux-aarch64-11.1.4.tar.xz",
+          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/qemu-v11.1.4-77/qemu-portable-linux-aarch64-11.1.4.tar.xz",
+          "size": 71868424,
+          "sha256": "5bf617e40e22a88c7df8dc61d16d932f7c319643a674e05b48bc57f56bc0cb32"
+        },
+        "linux-x86_64": {
+          "file": "qemu-portable-linux-x86_64-11.1.4.tar.xz",
+          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/qemu-v11.1.4-77/qemu-portable-linux-x86_64-11.1.4.tar.xz",
+          "size": 66195832,
+          "sha256": "e06856bdb5f8081b00527e7a9a347eb2f0a0526b0b924cd62e69930df5b6228c"
+        },
+        "macos-arm64": {
+          "file": "qemu-portable-macos-arm64-11.1.4.tar.gz",
+          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/qemu-v11.1.4-77/qemu-portable-macos-arm64-11.1.4.tar.gz",
+          "size": 35443989,
+          "sha256": "08f981297451fcb5a588522dcf02697a798b2fb0bce565a30ebff292d6e1d66a"
+        },
+        "windows-aarch64": {
+          "file": "qemu-portable-win-arm64-CLANGARM64-11.1.4.zip",
+          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/qemu-v11.1.4-77/qemu-portable-win-arm64-CLANGARM64-11.1.4.zip",
+          "size": 221321454,
+          "sha256": "be4e09e0933948c68e116bd26cf9784bbe6eb13ac2898f8e54b72dd87b402b10"
+        },
+        "windows-x86_64": {
+          "file": "qemu-portable-win-x64-UCRT64-11.1.4.zip",
+          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/qemu-v11.1.4-77/qemu-portable-win-x64-UCRT64-11.1.4.zip",
+          "size": 173874779,
+          "sha256": "302e44b89a951e6d02e9706f5fda226ed9216e8f96eb722752d8d3b916a2af2e"
+        }
+      }
+    },
+    "virtio-win": {
+      "tag": "drivers-20261221",
+      "targets": {
+        "any": {
+          "file": "virtio-win.iso",
+          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/drivers-20261221/virtio-win.iso",
+          "size": 877373440,
+          "sha256": "303f7ae40dad495d6ae474fdc571df58958a4dbc5c37a522d80f9a203867949d"
+        }
+      }
+    },
+    "wimlib": {
+      "tag": "wimlib-v1.14.5-62",
+      "targets": {
+        "linux-aarch64": {
+          "file": "wimlib-portable-linux-aarch64-1.14.5.tar.xz",
+          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/wimlib-v1.14.5-62/wimlib-portable-linux-aarch64-1.14.5.tar.xz",
+          "size": 1246960,
+          "sha256": "49faa8407e659d3fde0468cdcc8e6e6dfeafed4c200a27b0f00b8a758f292d74"
+        },
+        "linux-x86_64": {
+          "file": "wimlib-portable-linux-x86_64-1.14.5.tar.xz",
+          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/wimlib-v1.14.5-62/wimlib-portable-linux-x86_64-1.14.5.tar.xz",
+          "size": 1365644,
+          "sha256": "53de554989750efcdb8bbe8589a12aa760ab50fa8f20319aaa67d814d7d946de"
+        },
+        "macos-arm64": {
+          "file": "wimlib-portable-macos-arm64-1.14.5.tar.gz",
+          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/wimlib-v1.14.5-62/wimlib-portable-macos-arm64-1.14.5.tar.gz",
+          "size": 1736529,
+          "sha256": "d71647745e1e28d25f587e302d2ab928e5de239cd09d1d1dc06bfc3d355df38e"
+        },
+        "windows-x86_64": {
+          "file": "wimlib-portable-win-x64-UCRT64-1.14.5.zip",
+          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/wimlib-v1.14.5-62/wimlib-portable-win-x64-UCRT64-1.14.5.zip",
+          "size": 3182432,
+          "sha256": "941e84eddf2adbba67113107a38bdcb55f58aab58b731b34b4f74cf411ad62b1"
+        }
+      }
+    }
+  }
+}

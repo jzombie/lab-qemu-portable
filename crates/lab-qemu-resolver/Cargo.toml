@@ -1,0 +1,35 @@
+[package]
+name = "lab-qemu-resolver"
+version = "0.1.0"
+description = "lab-qemu-portable profile and CLI on top of github-release-resolver: QEMU / wimlib / virtio-win streams, locked offline fetch, verified cache"
+documentation = "https://docs.rs/lab-qemu-resolver"
+keywords = ["qemu", "wimlib", "virtio", "github", "release"]
+categories = ["command-line-utilities"]
+publish = true
+
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "lab_qemu_resolver"
+path = "src/lib.rs"
+
+# The CLI binary is the profile crate's binary (src/bin/lab-qemu-resolver.rs);
+# the generic core stays library-only.
+# NOTE: github-release-resolver is depended on by crates.io version only
+# (no path dependency) so this crate publishes cleanly; the workspace root
+# [patch.crates-io] entry resolves the local sibling during development.
+
+[dependencies]
+github-release-resolver = "0.1.0"
+cache-manager = { version = "0.6.0", features = ["os-cache-dir"] }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs", "io-util", "time"] }
+serde.workspace = true
+serde_json.workspace = true
+clap = { version = "4", features = ["derive"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

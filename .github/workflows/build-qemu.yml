@@ -57,6 +57,11 @@ env:
 jobs:
   resolve:
     name: Resolve QEMU version
+    # Release-event tag guard (#14): crate releases (github-release-resolver-v*/
+    # lab-qemu-resolver-v*) or other-stream releases must not fire the full
+    # QEMU build matrix. Schedules/manual/push/PR are unaffected (they are
+    # not release events), and a skipped resolve cleanly skips downstream.
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'qemu-v')
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
