@@ -44,6 +44,7 @@ pub struct GithubEntry {
     pub sha256: String,
 }
 
+// TODO: use schema-seal for this format (replace hand-rolled validate()).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lockfile {
     pub version: u32,

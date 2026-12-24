@@ -193,3 +193,22 @@ crates/lab-qemu-resolver/           # lab-qemu profile library + CLI (src/bin/)
 lab-qemu.lock.json                  # committed tested pin set (lockfile trust root)
 .github/workflows/rust-ci.yml       # path-filtered Rust fmt/clippy/test (3 OSes)
 ```
+
+## Resolver CLI
+
+`lab-qemu-resolver` fetches the builds above with SHA-256 verification
+against the committed `lab-qemu.lock.json` (zero API calls when locked):
+
+```bash
+cargo install lab-qemu-resolver
+lab-qemu-resolver lock --update   # pin current tested combination
+lab-qemu-resolver fetch           # download + verify + extract per lock
+lab-qemu-resolver paths --json    # cached qemu/wimlib/virtio locations
+lab-qemu-resolver verify          # re-check cache against the lock
+```
+
+It also fetches arbitrary GitHub releases (`gh fetch owner/repo@ref asset`).
+See [`crates/lab-qemu-resolver/README.md`](crates/lab-qemu-resolver/README.md)
+for full usage and
+[`crates/github-release-resolver/README.md`](crates/github-release-resolver/README.md)
+for the underlying library.
