@@ -609,6 +609,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "simd-r-drive",
  "tar",
  "tempfile",
  "tokio",
@@ -1403,9 +1404,9 @@ dependencies = [
 
 [[package]]
 name = "reqwest-drive"
-version = "0.13.5-alpha.2"
+version = "0.13.5-alpha.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ceb2fcfb97f00f604dfde893edebe48f03ea5457db15f5def6b71d9ef78cdd54"
+checksum = "1ae2de9140e76b818ac05bab887741197c13d0d568c78ef5e9dc0ad321a1c60d"
 dependencies = [
  "async-trait",
  "bitcode",
@@ -1676,9 +1677,9 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
 name = "simd-r-drive"
-version = "0.17.7-alpha"
+version = "0.18.0-alpha"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dbbd72bb2d50e8e1f764fd45f391f2c5a61ae10851a43e9792f603723485665c"
+checksum = "787358163b98802f4cd7d33117fd6e7bc6168c0b4e0cbd37cd22452d2bcd3691"
 dependencies = [
  "async-trait",
  "clap",
@@ -1693,9 +1694,9 @@ dependencies = [
 
 [[package]]
 name = "simd-r-drive-entry-handle"
-version = "0.17.7-alpha"
+version = "0.18.0-alpha"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7379beb2d383596a79c78d37b4c556256213cb6eedf7ee1a2adbd2bdd644144"
+checksum = "7d067ae61da86d5fed6b534e18f95775f0378aec20d9ab266675c380fdca1cb7"
 dependencies = [
  "crc32fast",
  "memmap2",

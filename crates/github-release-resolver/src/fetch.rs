@@ -1,9 +1,10 @@
 //! Verified caching, following windows-headless's proven shape,
 //! generalized and hardened per the resolver spec:
 //!
-//! * sentinel fast path — a complete destination is reused with zero
-//!   network (the profile layer additionally checks its binary sentinels,
-//!   so legacy windows-headless caches are recognized as-is);
+//! * strict completeness fast path — a destination is reused with zero
+//!   network only when it holds both the verified kept archive
+//!   (`.artifact/<asset>`) and its provenance marker (`.github-release-resolver.json`);
+//!   anything else is incomplete and gets replaced by a fresh install;
 //! * download streams to a staging dir inside the cache root (same
 //!   filesystem), hashing on the fly; the digest is verified before
 //!   anything is extracted, and a mismatch discards the staged file;
@@ -35,6 +36,14 @@ pub struct EnsureRequest<'a> {
     /// Only for explicit lock/update steps — never for locked fetches.
     pub allow_tofu_compute: bool,
     pub extract_options: ExtractOptions,
+    /// Extra completeness requirements, caller-defined: each inner vec
+    /// is a set of alternative paths RELATIVE to `dest_dir` for ONE
+    /// required file (e.g. the extracted binaries a profile expects).
+    /// A destination counts as complete only when every group has at
+    /// least one existing file — so a tree whose binaries were deleted
+    /// (kept archive + marker intact) self-heals via re-download
+    /// instead of reporting a broken cache hit.
+    pub required_files: Vec<Vec<PathBuf>>,
     pub progress: Option<&'a mut dyn FnMut(u64, u64)>,
 }
 
@@ -46,6 +55,7 @@ impl<'a> EnsureRequest<'a> {
             expected_sha256: None,
             allow_tofu_compute: false,
             extract_options: ExtractOptions::default(),
+            required_files: Vec::new(),
             progress: None,
         }
     }
@@ -80,13 +90,57 @@ fn effective_sha256(req: &EnsureRequest) -> Option<(String, ChecksumSource)> {
     }
 }
 
-fn dir_complete(dest: &Path) -> bool {
-    if !dest.is_dir() {
+/// Provenance-marker check: the marker records the SHA-256 verified at
+/// install time. It counts toward completeness only when it parses and
+/// (when an expected digest is known) matches it.
+pub fn marker_matches(dest: &Path, expected: Option<&str>) -> bool {
+    let Ok(text) = std::fs::read_to_string(dest.join(MARKER_FILE)) else {
         return false;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    let Some(sha) = value.get("sha256").and_then(|s| s.as_str()) else {
+        return false;
+    };
+    match expected {
+        Some(expected) => sha.eq_ignore_ascii_case(expected),
+        None => true,
     }
-    std::fs::read_dir(dest)
-        .map(|mut d| d.next().is_some())
-        .unwrap_or(false)
+}
+
+/// Strict cache-completeness gate. Non-emptiness alone is NEVER enough
+/// (a stray `.DS_Store` or half-extracted tree must not read as a hit):
+/// * archives: BOTH the kept `.artifact/<asset>` AND a valid provenance
+///   marker for the expected digest;
+/// * plain files: `<dest>/<asset>` itself present (its digest is then
+///   re-verified by the caller when one is expected).
+///
+/// Anything else non-empty is incomplete and gets replaced by a fresh
+/// verified install.
+fn dest_complete(
+    req: &EnsureRequest<'_>,
+    dest: &Path,
+    is_archive: bool,
+    archive_path: &Option<PathBuf>,
+    effective: &Option<(String, ChecksumSource)>,
+) -> bool {
+    let base_complete = if is_archive {
+        archive_path
+            .as_ref()
+            .map(|ap| ap.is_file())
+            .unwrap_or(false)
+            && marker_matches(dest, effective.as_ref().map(|(s, _)| s.as_str()))
+    } else {
+        dest.join(&req.artifact.asset).is_file()
+    };
+    // Caller-required extracted files (e.g. profile binaries): a tree
+    // missing them is incomplete even with archive + marker intact.
+    base_complete
+        && req
+            .required_files
+            .iter()
+            .all(|alts| alts.iter().any(|rel| dest.join(rel).is_file()))
 }
 
 struct LockGuard {
@@ -171,6 +225,11 @@ fn fresh_stage(parent: &Path) -> Result<StageGuard> {
 /// (with its kept archive re-verified when a checksum is expected), which
 /// is what makes locked fetches work offline against existing caches.
 pub async fn ensure_cached(client: &GithubClient, mut req: EnsureRequest<'_>) -> Result<Fetched> {
+    // Defense in depth (also enforced in `artifact_from`): artifacts
+    // built by hand from a lockfile must not be able to aim the
+    // pre-verification download outside the staging dir via a crafted
+    // asset name (`../../x`, absolute paths, drive prefixes).
+    crate::model::validate_single_component(&req.artifact.asset, "asset name")?;
     let dest_dir = req.dest_dir.clone();
     let parent = dest_dir
         .parent()
@@ -188,55 +247,54 @@ pub async fn ensure_cached(client: &GithubClient, mut req: EnsureRequest<'_>) ->
         None
     };
 
-    if dir_complete(&dest_dir) {
-        // Re-verify the kept archive when we have a checksum to check
-        // against; a legacy cache without `.artifact/` is trusted as-is
-        // (its extracted tree is the cache from before this crate — the
-        // profile sentinel checks gate reuse there).
+    if dest_complete(&req, &dest_dir, is_archive, &archive_path, &effective) {
+        // Re-verify the cached bytes when we have a checksum to check
+        // against (completeness above already required archive + marker,
+        // or the plain file itself). A mismatch means the cache is
+        // stale/corrupt: wipe it HERE, under the install lock, and fall
+        // through to a fresh verified install below — one hash pass, no
+        // unlocked caller-side wipe racing the lock (windows-headless
+        // `download_if_missing` self-heal semantics). Unverified bytes
+        // are never returned either way.
+        let mut stale = false;
         if let (Some((expected, _)), Some(ap)) = (&effective, &archive_path) {
             if ap.is_file() {
                 let actual = sha256_file_async(ap).await?;
-                if !actual.eq_ignore_ascii_case(expected) {
-                    return Err(Error::verification(format!(
-                        "cached archive {} sha256 mismatch: expected {expected}, got {actual}",
-                        ap.display()
-                    )));
-                }
+                stale = !actual.eq_ignore_ascii_case(expected);
             }
         }
-        // Plain (non-archive) files have no `.artifact/` copy to re-hash
-        // above: verify the cached file itself, fail closed when it is
-        // missing or corrupt instead of trusting a non-empty directory.
         if let (Some((expected, _)), None) = (&effective, &archive_path) {
+            // Plain (non-archive) files: verify the file itself.
             let plain = dest_dir.join(&req.artifact.asset);
             if !plain.is_file() {
-                return Err(Error::verification(format!(
-                    "cached file {} is missing (expected sha256 {expected})",
-                    plain.display()
-                )));
-            }
-            let actual = sha256_file_async(&plain).await?;
-            if !actual.eq_ignore_ascii_case(expected) {
-                return Err(Error::verification(format!(
-                    "cached file {} sha256 mismatch: expected {expected}, got {actual}",
-                    plain.display()
-                )));
+                stale = true;
+            } else {
+                let actual = sha256_file_async(&plain).await?;
+                stale = !actual.eq_ignore_ascii_case(expected);
             }
         }
-        let mut artifact = req.artifact.clone();
-        artifact.sha256 = effective
-            .as_ref()
-            .map(|(s, _)| s.clone())
-            .or_else(|| artifact.sha256.clone());
-        return Ok(Fetched {
-            artifact,
-            dest_dir: dest_dir.clone(),
-            archive_path,
-            extracted: is_archive,
-            already_cached: true,
-            sha256: effective.as_ref().map(|(s, _)| s.clone()),
-            checksum_source: effective.as_ref().map(|(_, src)| *src),
-        });
+        if !stale {
+            let mut artifact = req.artifact.clone();
+            artifact.sha256 = effective
+                .as_ref()
+                .map(|(s, _)| s.clone())
+                .or_else(|| artifact.sha256.clone());
+            return Ok(Fetched {
+                artifact,
+                dest_dir: dest_dir.clone(),
+                archive_path,
+                extracted: is_archive,
+                already_cached: true,
+                sha256: effective.as_ref().map(|(s, _)| s.clone()),
+                checksum_source: effective.as_ref().map(|(_, src)| *src),
+            });
+        }
+        tokio::fs::remove_dir_all(&dest_dir).await.map_err(|e| {
+            Error::io(format!(
+                "removing stale cache dest {} after sha256 mismatch: {e}",
+                dest_dir.display()
+            ))
+        })?;
     }
 
     let stage = fresh_stage(&parent)?;
@@ -338,9 +396,9 @@ pub async fn ensure_cached(client: &GithubClient, mut req: EnsureRequest<'_>) ->
     .await
     .map_err(|e| Error::io(format!("writing cache marker: {e}")))?;
 
-    if dir_complete(&dest_dir) {
-        // Another process won the race despite the lock (or a legacy tree
-        // appeared); keep theirs.
+    if dest_complete(&req, &dest_dir, is_archive, &archive_path, &effective) {
+        // Another process won the race despite the lock (or a complete
+        // tree appeared); keep theirs.
         return Ok(Fetched {
             artifact,
             dest_dir: dest_dir.clone(),
@@ -351,22 +409,46 @@ pub async fn ensure_cached(client: &GithubClient, mut req: EnsureRequest<'_>) ->
             checksum_source: Some(source),
         });
     }
+    // Never commit a staged tree that lacks caller-required files (e.g.
+    // an archive whose layout changed so the expected binaries are
+    // absent): check BEFORE dest_dir is touched, so a bad archive
+    // cannot evict a previously good cache and return Ok to callers.
+    let missing_required: Vec<String> = req
+        .required_files
+        .iter()
+        .filter(|alts| !alts.iter().any(|rel| tree.join(rel).is_file()))
+        .map(|alts| {
+            alts.first()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default()
+        })
+        .collect();
+    if !missing_required.is_empty() {
+        return Err(Error::extraction(format!(
+            "extracted tree for {} is missing required file(s): {} (archive layout changed?)",
+            req.artifact.asset,
+            missing_required.join(", ")
+        )));
+    }
     // Windows cannot rename a directory onto an existing (even empty)
-    // directory, and callers may have pre-created the leaf. Under the
-    // advisory lock, drop a leftover empty destination dir first; any
-    // other pre-existing path at dest is a hard error, never clobbered.
+    // directory, and callers may have pre-created the leaf. The
+    // completeness check above already passed judgment: any directory
+    // still at dest is empty or incomplete/stale (stray files, junk) —
+    // cache-owned, so remove it under the advisory lock before the
+    // rename. A non-directory path at dest is a hard error, never
+    // clobbered.
     match tokio::fs::symlink_metadata(&dest_dir).await {
         Ok(md) if md.is_dir() => {
-            tokio::fs::remove_dir(&dest_dir).await.map_err(|e| {
+            tokio::fs::remove_dir_all(&dest_dir).await.map_err(|e| {
                 Error::io(format!(
-                    "removing empty cache dest {} before install: {e}",
+                    "removing stale cache dest {} before install: {e}",
                     dest_dir.display()
                 ))
             })?;
         }
         Ok(_) => {
             return Err(Error::io(format!(
-                "cache destination {} exists and is not an empty directory; refusing to clobber",
+                "cache destination {} exists and is not a directory; refusing to clobber",
                 dest_dir.display()
             )));
         }

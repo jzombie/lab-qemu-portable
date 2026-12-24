@@ -1,6 +1,7 @@
 name: rust-ci
 
-# Path-filtered Rust CI for the resolver workspace (crates/). Portable-build
+# Path-filtered Rust CI for the resolver workspace (crates/) plus a
+# detached compile-check of the cargo-fuzz targets (fuzz/). Portable-build
 # workflows ignore Rust-only changes and vice versa.
 on:
   push:
@@ -9,12 +10,14 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "crates/**"
+      - "fuzz/**"
       - ".github/workflows/rust-ci.yml"
   pull_request:
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
       - "crates/**"
+      - "fuzz/**"
       - ".github/workflows/rust-ci.yml"
 
 permissions:
@@ -44,3 +47,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      # Compile-only check of the detached fuzz workspace on stable
+      # (actual fuzz runs need nightly + cargo-fuzz; see fuzz/).
+      - name: Fuzz targets check
+        run: cargo check --manifest-path fuzz/Cargo.toml --bins --locked

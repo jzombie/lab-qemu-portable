@@ -93,7 +93,8 @@ async fn resolve_fetch_cache_extract_and_reuse() {
     let fx = start_server();
     let dir = tempdir();
     let dir = dir.path();
-    let client = GithubClient::with_base_url(None, &fx.base).unwrap();
+    let client =
+        GithubClient::with_cache_file(None, &fx.base, &dir.join("reqwest-drive.bin")).unwrap();
     let repo = Repo::parse("o/r").unwrap();
 
     // Exact resolve (API-digest checksum), fetch, extract.
@@ -165,7 +166,8 @@ async fn cold_cache_into_precreated_empty_dest_dir() {
     let fx = start_server();
     let dir = tempdir();
     let dir = dir.path();
-    let client = GithubClient::with_base_url(None, &fx.base).unwrap();
+    let client =
+        GithubClient::with_cache_file(None, &fx.base, &dir.join("reqwest-drive.bin")).unwrap();
     let repo = Repo::parse("o/r").unwrap();
     let (_rel, artifact) = client
         .resolve_release(
@@ -189,14 +191,16 @@ async fn cold_cache_into_precreated_empty_dest_dir() {
 }
 
 /// Cached plain (non-archive) files are re-hashed against the expected
-/// digest on reuse: corruption or a missing file must fail closed
-/// instead of trusting a non-empty cache dir.
+/// digest on reuse: a corrupt file is wiped under the install lock and
+/// self-heals via a fresh verified download — unverified bytes are
+/// never returned as a cache hit.
 #[tokio::test(flavor = "multi_thread")]
 async fn cached_plain_file_is_verified_on_reuse() {
     let fx = start_server();
     let dir = tempdir();
     let dir = dir.path();
-    let client = GithubClient::with_base_url(None, &fx.base).unwrap();
+    let client =
+        GithubClient::with_cache_file(None, &fx.base, &dir.join("reqwest-drive.bin")).unwrap();
     let repo = Repo::parse("o/r").unwrap();
     let (_rel, artifact) = client
         .resolve_release(
@@ -221,19 +225,209 @@ async fn cached_plain_file_is_verified_on_reuse() {
     assert!(again.already_cached);
     assert_eq!(fx.asset_hits.load(Ordering::Relaxed), hits_before);
 
-    // Corrupt the cached file on disk: next reuse must fail closed.
+    // Corrupt the cached file on disk: next reuse must NOT trust it —
+    // under the install lock it is wiped and refetched verified.
     std::fs::write(dest.join("plain.txt"), b"tampered\n").unwrap();
-    let err = ensure_cached(&client, EnsureRequest::new(artifact.clone(), dest.clone()))
+    let healed = ensure_cached(&client, EnsureRequest::new(artifact.clone(), dest.clone()))
         .await
-        .unwrap_err();
-    assert_eq!(err.kind(), ErrorKind::Verification);
+        .unwrap();
+    assert!(!healed.already_cached, "corrupt cache must refetch");
+    assert_eq!(std::fs::read(dest.join("plain.txt")).unwrap(), PLAIN);
 
-    // Missing file in an otherwise "complete" dir: also fail closed.
+    // Missing file: the strict completeness gate treats the dest as
+    // incomplete (marker alone is not enough for plain files) and
+    // self-heals via a fresh verified download.
     std::fs::remove_file(dest.join("plain.txt")).unwrap();
-    let err = ensure_cached(&client, EnsureRequest::new(artifact, dest.clone()))
+    let healed = ensure_cached(&client, EnsureRequest::new(artifact, dest.clone()))
         .await
-        .unwrap_err();
-    assert_eq!(err.kind(), ErrorKind::Verification);
+        .unwrap();
+    assert!(!healed.already_cached);
+    assert_eq!(std::fs::read(dest.join("plain.txt")).unwrap(), PLAIN);
+    // TempDir drop removes the tree.
+}
+
+/// Native multi-process locking (simd-r-drive 0.18): while client A
+/// holds its store (and the store's exclusive sidecar lock), client B
+/// on the same cache file gets `DataStoreError::Locked` from
+/// `DataStore::open` and must fall back to a process-scoped store —
+/// resolving successfully without blocking, panicking (DriveCache::new
+/// would panic on Locked), or sharing A's mmap'd file. A separate
+/// open() conflicts even within one process, exercising the same path
+/// a competing process hits.
+#[tokio::test(flavor = "multi_thread")]
+async fn contended_cache_file_falls_back_to_process_scoped() {
+    let fx = start_server();
+    let dir = tempdir();
+    let dir = dir.path();
+    let cache_file = dir.join("reqwest-drive.bin");
+    let client_a = GithubClient::with_cache_file(None, &fx.base, &cache_file).unwrap();
+    let client_b = GithubClient::with_cache_file(None, &fx.base, &cache_file).unwrap();
+    let repo = Repo::parse("o/r").unwrap();
+    let (_rel, artifact) = client_b
+        .resolve_release(
+            &repo,
+            &Ref::Exact("v1".into()),
+            &AssetSelector::Exact("hello.tar.gz".into()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(artifact.sha256.as_deref(), Some(sha256_hex(TGZ).as_str()));
+    drop(client_b);
+    // A is unaffected and still resolves through its persistent store.
+    let (_rel, artifact) = client_a
+        .resolve_release(
+            &repo,
+            &Ref::Exact("v1".into()),
+            &AssetSelector::Exact("hello.tar.gz".into()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(artifact.sha256.as_deref(), Some(sha256_hex(TGZ).as_str()));
+    drop(client_a);
+    // Dropping A released simd-r-drive's native sidecar lock: the
+    // persistent file opens again instead of degrading to fallback.
+    assert!(simd_r_drive::DataStore::open(&cache_file).is_ok());
+    // TempDir drop removes the tree.
+}
+
+/// Strict completeness gate: a non-empty dest with neither a kept
+/// archive nor a valid marker is NOT a cache hit. A stray junk file
+/// must not suppress the download — the incomplete tree is replaced
+/// by a fresh verified install.
+#[tokio::test(flavor = "multi_thread")]
+async fn nonempty_incomplete_dest_is_replaced_not_trusted() {
+    let fx = start_server();
+    let dir = tempdir();
+    let dir = dir.path();
+    let client =
+        GithubClient::with_cache_file(None, &fx.base, &dir.join("reqwest-drive.bin")).unwrap();
+    let repo = Repo::parse("o/r").unwrap();
+    let (_rel, artifact) = client
+        .resolve_release(
+            &repo,
+            &Ref::Exact("v1".into()),
+            &AssetSelector::Exact("hello.tar.gz".into()),
+        )
+        .await
+        .unwrap();
+    let dest = dir.join("cache/hello-stray");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("junk.txt"), b"not a cache").unwrap();
+    let hits_before = fx.asset_hits.load(Ordering::Relaxed);
+    let fetched = ensure_cached(&client, EnsureRequest::new(artifact.clone(), dest.clone()))
+        .await
+        .unwrap();
+    assert!(!fetched.already_cached, "stray-only dest must not be a hit");
+    assert!(
+        fx.asset_hits.load(Ordering::Relaxed) > hits_before,
+        "a fresh download must have happened"
+    );
+    assert_eq!(
+        std::fs::read(dest.join("hello.txt")).unwrap(),
+        b"hello resolver\n"
+    );
+    assert!(!dest.join("junk.txt").exists(), "stale dest replaced");
+    assert!(dest.join(".artifact/hello.tar.gz").is_file());
+
+    // Marker alone is not a hit either: without the kept archive the
+    // destination is incomplete and gets replaced by a fresh install.
+    std::fs::remove_dir_all(dest.join(".artifact")).unwrap();
+    let refetched = ensure_cached(&client, EnsureRequest::new(artifact, dest.clone()))
+        .await
+        .unwrap();
+    assert!(!refetched.already_cached);
+    assert!(dest.join(".artifact/hello.tar.gz").is_file());
+    assert_eq!(
+        std::fs::read(dest.join("hello.txt")).unwrap(),
+        b"hello resolver\n"
+    );
+    // TempDir drop removes the tree.
+}
+
+/// A crafted asset name (`../`, absolute, drive prefix) must be
+/// rejected at the ensure_cached entry — before any file is created
+/// or truncated outside the staging dir.
+#[tokio::test(flavor = "multi_thread")]
+async fn traversal_asset_name_is_rejected_before_any_write() {
+    let fx = start_server();
+    let dir = tempdir();
+    let dir = dir.path();
+    let client =
+        GithubClient::with_cache_file(None, &fx.base, &dir.join("reqwest-drive.bin")).unwrap();
+    let repo = Repo::parse("o/r").unwrap();
+    let (_rel, mut artifact) = client
+        .resolve_release(
+            &repo,
+            &Ref::Exact("v1".into()),
+            &AssetSelector::Exact("hello.tar.gz".into()),
+        )
+        .await
+        .unwrap();
+    let hits_before = fx.asset_hits.load(Ordering::Relaxed);
+    for bad in [
+        "../evil.tar.gz",
+        "../../evil",
+        "/abs/evil.tar.gz",
+        "a/b.tar.gz",
+        "..",
+        "",
+    ] {
+        artifact.asset = bad.to_string();
+        let dest = dir.join("cache/evil-dest");
+        let err = ensure_cached(&client, EnsureRequest::new(artifact.clone(), dest.clone()))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Resolution, "asset {bad:?}");
+        assert!(!dest.exists(), "no dest created for asset {bad:?}");
+    }
+    assert_eq!(
+        fx.asset_hits.load(Ordering::Relaxed),
+        hits_before,
+        "rejected assets must never reach the network/download path"
+    );
+    // TempDir drop removes the tree.
+}
+
+/// `required_files`: a complete-looking tree (kept archive + marker)
+/// whose extracted files were deleted is NOT a hit — it self-heals.
+#[tokio::test(flavor = "multi_thread")]
+async fn missing_required_files_self_heal() {
+    let fx = start_server();
+    let dir = tempdir();
+    let dir = dir.path();
+    let client =
+        GithubClient::with_cache_file(None, &fx.base, &dir.join("reqwest-drive.bin")).unwrap();
+    let repo = Repo::parse("o/r").unwrap();
+    let (_rel, artifact) = client
+        .resolve_release(
+            &repo,
+            &Ref::Exact("v1".into()),
+            &AssetSelector::Exact("hello.tar.gz".into()),
+        )
+        .await
+        .unwrap();
+    let dest = dir.join("cache/hello-req");
+    let mut req = EnsureRequest::new(artifact.clone(), dest.clone());
+    req.required_files = vec![vec![std::path::PathBuf::from("hello.txt")]];
+    let fetched = ensure_cached(&client, req).await.unwrap();
+    assert!(!fetched.already_cached);
+
+    // Delete the extracted file; archive + marker remain.
+    std::fs::remove_file(dest.join("hello.txt")).unwrap();
+    let mut req = EnsureRequest::new(artifact.clone(), dest.clone());
+    req.required_files = vec![vec![std::path::PathBuf::from("hello.txt")]];
+    let healed = ensure_cached(&client, req).await.unwrap();
+    assert!(!healed.already_cached, "missing required file must refetch");
+    assert_eq!(
+        std::fs::read(dest.join("hello.txt")).unwrap(),
+        b"hello resolver\n"
+    );
+
+    // With the file present again it is a hit.
+    let mut req = EnsureRequest::new(artifact, dest.clone());
+    req.required_files = vec![vec![std::path::PathBuf::from("hello.txt")]];
+    let again = ensure_cached(&client, req).await.unwrap();
+    assert!(again.already_cached);
     // TempDir drop removes the tree.
 }
 
@@ -242,7 +436,8 @@ async fn checksum_mismatch_fails_closed_without_installing() {
     let fx = start_server();
     let dir = tempdir();
     let dir = dir.path();
-    let client = GithubClient::with_base_url(None, &fx.base).unwrap();
+    let client =
+        GithubClient::with_cache_file(None, &fx.base, &dir.join("reqwest-drive.bin")).unwrap();
     let repo = Repo::parse("o/r").unwrap();
     let (_rel, artifact) = client
         .resolve_release(

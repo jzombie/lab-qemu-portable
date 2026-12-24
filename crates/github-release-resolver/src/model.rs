@@ -8,6 +8,7 @@
 use crate::checksum::normalize_digest;
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
+use std::path::{Component, Path};
 
 /// An `owner/repo` pair.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -53,6 +54,62 @@ impl Repo {
 impl std::fmt::Display for Repo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}/{}", self.owner, self.name)
+    }
+}
+
+/// Windows reserved DOS device names, matched on the stem before the
+/// first `.` (so `NUL.tar.gz` is reserved too), case-insensitively:
+/// `CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`. Creating
+/// such a component on Windows fails or aliases the device, so cache
+/// path builders must reject or percent-encode them.
+pub fn is_windows_reserved_component(s: &str) -> bool {
+    let stem = s.split('.').next().unwrap_or(s);
+    let up = stem.to_ascii_uppercase();
+    if matches!(up.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    let b = up.as_bytes();
+    b.len() == 4
+        && (b.starts_with(b"COM") || b.starts_with(b"LPT"))
+        && (b'1'..=b'9').contains(&b[3])
+}
+
+/// Validate that `s` is usable as ONE normal path component (a bare
+/// file/dir name): non-empty, not `.`/`..`, no separators, drive or UNC
+/// prefixes, reserved `:` (Windows drive/ADS), or NUL. Asset names and
+/// lockfile `file` fields flow into `join()` calls before checksum
+/// verification, so `../../x` or an absolute path must fail here rather
+/// than escape the staging/cache directory. Trailing `.`/` ` and
+/// Windows reserved device stems are also rejected: Windows silently
+/// strips trailing dots/spaces and refuses or aliases reserved names.
+pub fn validate_single_component(s: &str, what: &str) -> Result<()> {
+    let invalid = |why: &str| {
+        Err(Error::resolution(format!(
+            "invalid {what} {s:?}: {why} (must be a single normal path component)"
+        )))
+    };
+    if s.is_empty() {
+        return invalid("empty");
+    }
+    if s == "." || s == ".." {
+        return invalid("dot component");
+    }
+    if s.ends_with('.') || s.ends_with(' ') {
+        return invalid("trailing '.' or space (stripped on Windows)");
+    }
+    if is_windows_reserved_component(s) {
+        return invalid("Windows reserved device name");
+    }
+    if s.contains('\0') || s.contains('/') || s.contains('\\') {
+        return invalid("contains a path separator or NUL");
+    }
+    if s.contains(':') {
+        return invalid("contains ':' (drive/ADS prefix or reserved on Windows)");
+    }
+    let mut comps = Path::new(s).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(os)), None) if os == s => Ok(()),
+        _ => invalid("not a single normal component"),
     }
 }
 
@@ -165,13 +222,16 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
     let (mut pi, mut ti) = (0usize, 0usize);
     let (mut star, mut retry) = (usize::MAX, 0usize);
     while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == '*' {
+        // '*' must be tried as a wildcard BEFORE literal equality:
+        // otherwise pattern "*" against text "*…" wrongly consumes
+        // the star as a literal and backtracking is lost (fuzz-found).
+        if pi < p.len() && p[pi] == '*' {
             star = pi;
             retry = ti;
             pi += 1;
+        } else if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
         } else if star != usize::MAX {
             pi = star + 1;
             retry += 1;
@@ -322,16 +382,18 @@ pub fn resolve_from_releases(
     selector: &AssetSelector,
 ) -> Result<Artifact> {
     let release = select_release(releases, rref)?;
-    Ok(artifact_from(
-        repo,
-        release,
-        select_asset(release, selector)?,
-    ))
+    artifact_from(repo, release, select_asset(release, selector)?)
 }
 
-pub fn artifact_from(repo: &Repo, release: &Release, asset: &ReleaseAsset) -> Artifact {
+pub fn artifact_from(repo: &Repo, release: &Release, asset: &ReleaseAsset) -> Result<Artifact> {
+    // The asset name becomes a path under the staging dir before any
+    // checksum check; a hostile release payload must not be able to
+    // aim the download outside it. (Tags are NOT single-component
+    // validated here: third-party tags legitimately contain '/', and
+    // filesystem use of tags is the caller's dest-dir construction.)
+    validate_single_component(&asset.name, "asset name")?;
     let sha256 = asset.api_sha256();
-    Artifact {
+    Ok(Artifact {
         repo: repo.full_name(),
         tag: release.tag_name.clone(),
         asset: asset.name.clone(),
@@ -343,7 +405,7 @@ pub fn artifact_from(repo: &Repo, release: &Release, asset: &ReleaseAsset) -> Ar
             None
         },
         sha256,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -446,6 +508,13 @@ mod tests {
         assert!(glob_match("*", "anything"));
         assert!(glob_match("a*x*z", "abxyz"));
         assert!(!glob_match("a*x*z", "abxy"));
+        // Fuzz regression: a pattern '*' is a wildcard even when the
+        // text character at the same position is also '*'.
+        assert!(glob_match("*", "*6"));
+        assert!(glob_match("*.txt", "*.txt"));
+        assert!(glob_match("a*c", "a*c"));
+        assert!(glob_match("*", ""));
+        assert!(glob_match("**", "anything"));
     }
 
     #[test]

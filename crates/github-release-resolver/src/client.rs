@@ -10,9 +10,9 @@
 //! * Small responses (release lists, checksum sidecars) go through the
 //!   reqwest-drive middleware stack — SIMD single-file cache respecting
 //!   response headers, plus throttling/backoff retries. Caches are
-//!   process-scoped under the discovered `.cache` for now; a persistent
-//!   cache file under the caller's cache-manager root is pending
-//!   `simd-r-drive` native locking (see [`GithubClient::with_cache_file`]).
+//!   persistent under the caller's cache-manager root when a file is
+//!   given (see [`GithubClient::with_cache_file`]), or process-scoped
+//!   under the discovered `.cache` when none is.
 //! * Large asset downloads are streaming GETs with `CacheBypass` (the
 //!   middleware cache never buffers multi-hundred-MB bodies), hashed
 //!   on the fly — no HEAD probes against release asset URLs.
@@ -21,16 +21,19 @@
 //! multi-process safe for concurrent writers to the same file: the
 //! `simd-r-drive` handle keeps an in-memory index, tail offset, and
 //! mmap for its whole lifetime, so a per-request lock cannot help —
-//! any lock must wrap the entire handle lifetime. That invariant
-//! belongs to `simd-r-drive` itself (`DataStore::open` owning an
-//! exclusive lock, returning a typed busy error), with `reqwest-drive`
-//! owning the contention/fallback policy; `cache-manager` stays out
-//! of it (layout only). Until that native locking lands, the
-//! persistent-file constructor below is stubbed with `todo!()` and
-//! must not run — this crate deliberately carries no workaround
-//! sidecar lock of its own. (The advisory lock in
-//! [`crate::ensure_cached`] is a separate pattern: it serializes
-//! artifact installs, not the drive store.)
+//! any lock must wrap the entire handle lifetime. That invariant now
+//! belongs to `simd-r-drive` itself: `DataStore::open` (0.18.0-alpha)
+//! acquires an exclusive, non-blocking sidecar lock before opening
+//! the store, holds it for the handle's lifetime, and fails fast with
+//! a typed `DataStoreError::Locked` on contention (no retry loop).
+//! `cache-manager` stays out of it (layout only). This crate applies
+//! the contention policy in [`GithubClient::with_cache_file`]:
+//! `Locked` → ephemeral sibling store in the same directory (never
+//! ambient cache discovery — an explicit `cache_file`/`--cache-dir`
+//! must stay authoritative); a corrupt store (the HTTP cache is
+//! disposable) → reset once and retry, then ephemeral. (The advisory
+//! lock in [`crate::ensure_cached`] is a separate pattern: it
+//! serializes artifact installs, not the store.)
 //!
 //! Timeouts: connect and per-read timeouts (30s) bound stalled sockets
 //! without a total deadline that would abort large downloads; the
@@ -100,10 +103,95 @@ fn http_client(
         .build())
 }
 
+/// Deletes an ephemeral sibling cache store (and its lock sidecar) on
+/// drop. Held as the last field of [`GithubClient`] so the HTTP client
+/// (and its `Arc<DataStore>`) drops first.
+struct EphemeralCleanup(std::path::PathBuf);
+
+impl Drop for EphemeralCleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(simd_r_drive::DataStore::lock_path_for(&self.0));
+    }
+}
+
+/// Open a uniquely-named ephemeral store inside `parent` (the explicit
+/// cache directory — fallbacks must never escape to ambient cache
+/// discovery when the caller pinned a location).
+fn open_ephemeral_store(
+    parent: &Path,
+) -> Result<(Arc<simd_r_drive::DataStore>, std::path::PathBuf)> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut last_err: Option<String> = None;
+    for _ in 0..16 {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        // pid + counter + wall-clock nanos: a recycled pid must not
+        // collide with a crashed predecessor's remnant (same scheme
+        // as fetch::fresh_stage).
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = parent.join(format!(
+            ".reqwest-drive-ephemeral-{}-{nanos}-{n}.bin",
+            std::process::id()
+        ));
+        match simd_r_drive::DataStore::open(&path) {
+            Ok(store) => return Ok((Arc::new(store), path)),
+            Err(simd_r_drive::DataStoreError::Locked(_)) => continue,
+            Err(e) => {
+                // Corrupt remnant at a recycled name: unlink and try
+                // the next candidate instead of aborting.
+                let _ = std::fs::remove_file(&path);
+                last_err = Some(format!("{}: {e}", path.display()));
+                continue;
+            }
+        }
+    }
+    Err(Error::io(format!(
+        "could not allocate an ephemeral reqwest-drive cache file in cache dir{}",
+        last_err
+            .map(|e| format!(" (last error opening {e})"))
+            .unwrap_or_default()
+    )))
+}
+
+/// Reset a corrupt persistent store under its OWN sidecar lock:
+/// acquire `cache_storage.bin.lock` (non-blocking) first, unlink the
+/// store only while holding it, then release so `DataStore::open` can
+/// take the lock on a fresh file. Returns `false` when another
+/// process/handle holds the lock (or the lock file cannot be opened)
+/// — callers then go straight to the ephemeral fallback instead of
+/// unlinking a live store another process just recreated.
+fn try_reset_store(cache_file: &Path) -> bool {
+    let lock_path = simd_r_drive::DataStore::lock_path_for(cache_file);
+    let Ok(lock_file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&lock_path)
+    else {
+        return false;
+    };
+    match fs4::FileExt::try_lock(&lock_file) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(cache_file);
+            true // lock_file drops here, releasing the sidecar lock
+        }
+        Err(fs4::TryLockError::WouldBlock) => false,
+        Err(fs4::TryLockError::Error(_)) => false,
+    }
+}
+
 pub struct GithubClient {
     base_url: String,
     token: Option<String>,
     http: ClientWithMiddleware,
+    /// Cleanup guard for an ephemeral sibling store; declared last so
+    /// it drops after `http` (store arcs released first).
+    #[allow(dead_code)]
+    ephemeral_cleanup: Option<EphemeralCleanup>,
 }
 
 impl GithubClient {
@@ -123,32 +211,116 @@ impl GithubClient {
             base_url: base_url.trim_end_matches('/').to_string(),
             token,
             http: http_client(cache, throttle)?,
+            ephemeral_cleanup: None,
         })
     }
 
     /// Client with a persistent reqwest-drive cache file (typically
     /// `<cache-root>/reqwest-drive/cache_storage.bin` via cache-manager,
-    /// so API responses survive across CLI invocations).
+    /// so API responses survive across CLI invocations). Parent directory
+    /// is created if missing.
     ///
-    /// TODO: blocked on `simd-r-drive` owning the lock natively —
-    /// `DataStore::open` must acquire an exclusive lock (sidecar file,
-    /// held for the store's whole lifetime) and return a typed busy
-    /// error, with `reqwest-drive` applying the fallback policy
-    /// (process-scoped store) on contention. Until that lands this
-    /// constructor must not run: opening a persistent store here
-    /// without the native lock risks multi-process corruption, and
-    /// this crate carries no workaround lock of its own.
+    /// Multi-process safety is native: `simd-r-drive`'s
+    /// `DataStore::open` takes an exclusive, non-blocking sidecar lock
+    /// (`<cache>.lock`) before opening the store and holds it for the
+    /// handle's lifetime, failing fast with `DataStoreError::Locked`
+    /// when another handle/process owns the file. This constructor
+    /// applies the contention/corruption policy, always inside the
+    /// explicit cache directory: on `Locked` it falls back to a unique
+    /// ephemeral sibling store (parallel runs stay correct, unblocked,
+    /// and inside `--cache-dir`; sequential runs keep the persistent
+    /// cache); on any other open error the disposable HTTP cache file
+    /// is reset once and retried, then the ephemeral fallback. The
+    /// store is opened directly here — rather than via
+    /// `init_cache_with_throttle`, whose `DriveCache::new` panics on
+    /// `Locked` — and handed to reqwest-drive via
+    /// `init_cache_with_drive_and_throttle`.
     pub fn with_cache_file(
         token: Option<String>,
         base_url: &str,
         cache_file: &Path,
     ) -> Result<Self> {
-        let _ = (token, base_url, cache_file);
-        todo!(
-            "persistent reqwest-drive cache pending simd-r-drive native locking \
-             (DataStore::open owns the exclusive lock; reqwest-drive owns the \
-             process-scoped fallback policy)"
-        )
+        if let Some(parent) = cache_file.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|e| {
+                    Error::io(format!(
+                        "creating reqwest-drive cache dir {}: {e}",
+                        parent.display()
+                    ))
+                })?;
+            }
+        }
+        let parent = cache_file
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let ephemeral = |parent: &Path| -> Result<(
+            Arc<DriveCache>,
+            Arc<DriveThrottleBackoff>,
+            Option<EphemeralCleanup>,
+        )> {
+            let (store, path) = open_ephemeral_store(parent)?;
+            Ok((
+                reqwest_drive::init_cache_with_drive_and_throttle(
+                    store,
+                    cache_policy(),
+                    throttle_policy(),
+                ),
+                Some(EphemeralCleanup(path)),
+            ))
+            .map(|(pair, cleanup)| (pair.0, pair.1, cleanup))
+        };
+        let persistent = |store: simd_r_drive::DataStore| {
+            let (cache, throttle) = reqwest_drive::init_cache_with_drive_and_throttle(
+                Arc::new(store),
+                cache_policy(),
+                throttle_policy(),
+            );
+            (cache, throttle, None)
+        };
+        let (cache, throttle, ephemeral_cleanup) = match simd_r_drive::DataStore::open(cache_file) {
+            Ok(store) => persistent(store),
+            Err(simd_r_drive::DataStoreError::Locked(_)) => ephemeral(&parent)?,
+            Err(first_err) => {
+                // Disposable HTTP cache (truncated/corrupt/format-
+                // skewed): reset once and retry before giving up —
+                // but only under the store's sidecar lock, so a
+                // concurrent process's freshly recreated store is
+                // never unlinked out from under it.
+                if !try_reset_store(cache_file) {
+                    match ephemeral(&parent) {
+                        Ok(v) => v,
+                        Err(eph_err) => {
+                            return Err(Error::io(format!(
+                                "opening reqwest-drive cache {} failed ({first_err}); store reset skipped (locked by another process); ephemeral fallback failed ({eph_err})",
+                                cache_file.display()
+                            )));
+                        }
+                    }
+                } else {
+                    match simd_r_drive::DataStore::open(cache_file) {
+                        Ok(store) => persistent(store),
+                        Err(simd_r_drive::DataStoreError::Locked(_)) => ephemeral(&parent)?,
+                        Err(second_err) => match ephemeral(&parent) {
+                            Ok(v) => v,
+                            Err(eph_err) => {
+                                return Err(Error::io(format!(
+                                    "opening reqwest-drive cache {} failed ({first_err}); reset retry failed ({second_err}); ephemeral fallback failed ({eph_err})",
+                                    cache_file.display()
+                                )));
+                            }
+                        },
+                    }
+                }
+            }
+        };
+        Ok(GithubClient {
+            base_url: base_url.trim_end_matches('/').to_string(),
+            token,
+            http: http_client(cache, throttle)?,
+            ephemeral_cleanup,
+        })
     }
 
     pub fn base_url(&self) -> &str {
@@ -400,9 +572,5 @@ fn api_status_error(url: &str, status: reqwest::StatusCode) -> Error {
 /// Convenience constructor used by profile code to turn a chosen release +
 /// asset into an artifact whose checksum may still need filling.
 pub fn artifact_for(release: &Release, repo: &Repo, selector: &AssetSelector) -> Result<Artifact> {
-    Ok(artifact_from(
-        repo,
-        release,
-        select_asset(release, selector)?,
-    ))
+    artifact_from(repo, release, select_asset(release, selector)?)
 }

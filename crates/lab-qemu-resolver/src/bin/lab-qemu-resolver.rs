@@ -9,13 +9,13 @@
 use cache_manager::CacheRoot;
 use clap::{Parser, Subcommand};
 use github_release_resolver::{
-    ensure_cached, sha256_file_async, AssetSelector, EnsureRequest, Error, ErrorKind, GithubClient,
+    ensure_cached, AssetSelector, EnsureRequest, Error, ErrorKind, GithubClient,
 };
 use lab_qemu_resolver::{
     announce_cache, dest_dir, fetch_live, fetch_locked, gh_dest_dir, gh_locked_artifact,
-    gh_resolve, glibc_preflight, locate_paths, parse_gh_spec, resolve_cache_root, resolve_live,
-    update_lock, verify_locked, Component, GithubEntry, HostTarget, Lockfile, VerifyCheck,
-    VerifyReport, LOCKFILE_NAME,
+    gh_resolve, glibc_preflight, locate_in_dest, locate_paths, parse_gh_spec, resolve_cache_root,
+    resolve_live, update_lock, verify_cached_artifact_at, verify_locked, Component, GithubEntry,
+    HostTarget, LocatedPaths, Lockfile, VerifyCheck, VerifyReport, LOCKFILE_NAME,
 };
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -120,7 +120,7 @@ enum GhCommand {
         #[arg(long, value_name = "PATTERN")]
         asset: Option<String>,
     },
-    /// Fetch owner/repo@<ref> asset into gh/<owner>-<repo>/<tag>/.
+    /// Fetch owner/repo@<ref> asset into gh/<owner>/<repo>/<tag>/<asset>/.
     Fetch {
         spec: String,
         /// Asset name/pattern (alternative to --asset).
@@ -298,6 +298,12 @@ impl Ctx {
     }
 }
 
+// Lockfile writes (`gh fetch` recording, `lock --update`) rely on
+// Lockfile::save's atomic temp-file rename only: the file is never
+// torn, but load→modify→save is not serialized across processes —
+// concurrent writers in one working directory are user error (last
+// writer wins), mirroring concurrent `cargo update` runs.
+
 fn merge_component(positional: Option<String>, flag: Option<String>) -> FResult<Option<Component>> {
     match (positional, flag) {
         (Some(a), Some(b)) => {
@@ -460,6 +466,9 @@ async fn run(cli: Cli) -> FResult<()> {
 }
 
 async fn cmd_resolve(ctx: &Ctx, component: Option<Component>, pin: Option<String>) -> FResult<()> {
+    if ctx.locked && pin.is_some() {
+        return Err(usage("--pin cannot be combined with --locked"));
+    }
     match component {
         Some(comp) => {
             if let Some(pin) = &pin {
@@ -541,6 +550,9 @@ async fn cmd_resolve(ctx: &Ctx, component: Option<Component>, pin: Option<String
 }
 
 async fn cmd_fetch(ctx: &Ctx, component: Option<Component>, pin: Option<String>) -> FResult<()> {
+    if ctx.locked && pin.is_some() {
+        return Err(usage("--pin cannot be combined with --locked"));
+    }
     let (root, _src) = ctx.cache_root()?;
     let mut progress = ProgressPrinter::new(ctx.quiet);
     let fetched = if let Some(pin) = &pin {
@@ -572,8 +584,54 @@ async fn cmd_fetch(ctx: &Ctx, component: Option<Component>, pin: Option<String>)
         .into());
     };
     progress.finish();
-    let lock = ctx.load_lock().ok();
-    let located = locate_paths(&root, ctx.target, lock.as_ref());
+    // Post-fetch assertion: every fetched component's binaries must
+    // actually be present in the dest that was just installed/reused.
+    // (ensure_cached self-heals via required_files; this guards the
+    // reporting path below against silently emitting nulls.)
+    for f in &fetched {
+        let comp = Component::parse(&f.component)?;
+        let one = locate_in_dest(&f.cache_dir, comp, ctx.target);
+        let present = match comp {
+            Component::Qemu => one.qemu_system.is_some() && one.qemu_img.is_some(),
+            Component::Wimlib => one.wimlib_imagex.is_some(),
+            Component::VirtioWin => one.virtio_iso.is_some(),
+        };
+        if !present {
+            return Err(Error::io(format!(
+                "fetch of {} {} succeeded but its expected binaries are missing under {}; cache tree is incomplete",
+                f.component,
+                f.tag,
+                f.cache_dir.display()
+            ))
+            .into());
+        }
+    }
+    // Path reporting: a --pin fetch installs a TAG that may differ
+    // from the lockfile's, so resolve `paths` from the fetched
+    // cache dirs — never through the (stale) lockfile.
+    let located = if pin.is_some() {
+        let mut merged = LocatedPaths::default();
+        for f in &fetched {
+            let comp = Component::parse(&f.component)?;
+            let one = locate_in_dest(&f.cache_dir, comp, ctx.target);
+            if merged.qemu_system.is_none() {
+                merged.qemu_system = one.qemu_system;
+            }
+            if merged.qemu_img.is_none() {
+                merged.qemu_img = one.qemu_img;
+            }
+            if merged.wimlib_imagex.is_none() {
+                merged.wimlib_imagex = one.wimlib_imagex;
+            }
+            if merged.virtio_iso.is_none() {
+                merged.virtio_iso = one.virtio_iso;
+            }
+        }
+        merged
+    } else {
+        let lock = ctx.load_lock().ok();
+        locate_paths(&root, ctx.target, lock.as_ref())
+    };
     let artifacts: Vec<serde_json::Value> = fetched
         .iter()
         .map(|f| {
@@ -623,6 +681,9 @@ async fn cmd_verify(
     pin: Option<String>,
     all_targets: bool,
 ) -> FResult<()> {
+    if ctx.locked && pin.is_some() {
+        return Err(usage("--pin cannot be combined with --locked"));
+    }
     let (root, _src) = ctx.cache_root()?;
     let report: VerifyReport = if let Some(pin) = &pin {
         let Some(comp) = component else {
@@ -644,7 +705,7 @@ async fn cmd_verify(
             report.ok = report
                 .checks
                 .iter()
-                .all(|c| !c.required || c.status == "ok")
+                .all(|c| c.status == "ok" || (!c.required && c.status == "not-cached"))
                 && report.preflight.iter().all(|p| p.ok);
         }
         report
@@ -687,61 +748,18 @@ async fn verify_live_pin(
     pin: &str,
 ) -> FResult<VerifyReport> {
     let (release, artifact) = resolve_live(client, comp, pin, ctx.target).await?;
-    let dest = dest_dir(root, comp, &release.tag_name);
-    let (status, detail) = match (&artifact.sha256, comp) {
-        (None, _) => (
+    let dest = dest_dir(root, comp, &release.tag_name, ctx.target);
+    // Same strict bar as locked verify: archive/ISO hash + provenance
+    // marker + extracted binaries for this target.
+    let (status, detail) = match &artifact.sha256 {
+        None => (
             "checksum-mismatch".to_string(),
             "resolved artifact has no checksum to verify against".to_string(),
         ),
-        (Some(expected), Component::VirtioWin) => {
-            let iso = dest.join("virtio-win.iso");
-            if !iso.is_file() {
-                ("missing".into(), format!("{} not cached", iso.display()))
-            } else {
-                match sha256_file_async(&iso).await {
-                    Ok(actual) if actual.eq_ignore_ascii_case(expected) => {
-                        ("ok".into(), "sha256 verified".into())
-                    }
-                    Ok(actual) => (
-                        "checksum-mismatch".into(),
-                        format!("expected {expected}, got {actual}"),
-                    ),
-                    Err(e) => ("missing".into(), format!("hashing {}: {e}", iso.display())),
-                }
-            }
-        }
-        (Some(expected), _) => {
-            let archive = dest.join(".artifact").join(&artifact.asset);
-            if archive.is_file() {
-                match sha256_file_async(&archive).await {
-                    Ok(actual) if actual.eq_ignore_ascii_case(expected) => {
-                        ("ok".into(), "archive sha256 verified".into())
-                    }
-                    Ok(actual) => (
-                        "checksum-mismatch".into(),
-                        format!("expected {expected}, got {actual}"),
-                    ),
-                    Err(e) => (
-                        "missing".into(),
-                        format!("hashing {}: {e}", archive.display()),
-                    ),
-                }
-            } else {
-                let located = locate_paths(root, ctx.target, None);
-                let present = match comp {
-                    Component::Qemu => located.qemu_img.is_some(),
-                    Component::Wimlib => located.wimlib_imagex.is_some(),
-                    Component::VirtioWin => located.virtio_iso.is_some(),
-                };
-                if present {
-                    ("ok".into(), "extracted tree present (sentinel)".into())
-                } else {
-                    (
-                        "missing".into(),
-                        format!("no cached tree at {}", dest.display()),
-                    )
-                }
-            }
+        Some(expected) => {
+            let (s, d) =
+                verify_cached_artifact_at(&dest, comp, ctx.target, &artifact.asset, expected).await;
+            (s.to_string(), d)
         }
     };
     let required = status == "ok" || status == "checksum-mismatch" || status == "missing";
@@ -955,7 +973,7 @@ async fn cmd_gh(ctx: &Ctx, cmd: GhCommand) -> FResult<()> {
                 (resolved, sha, false)
             };
             let client = ctx.client(&root)?;
-            let dest = gh_dest_dir(&root, &repo, &artifact.tag);
+            let dest = gh_dest_dir(&root, &repo, &artifact.tag, &artifact.asset);
             // No leaf ensure_dir (see profile fetch): ensure_cached
             // creates the parent and installs via rename onto dest.
             let mut req = EnsureRequest::new(artifact.clone(), dest.clone());
@@ -971,7 +989,10 @@ async fn cmd_gh(ctx: &Ctx, cmd: GhCommand) -> FResult<()> {
             };
             // Record into an existing lockfile's `github` section
             // (automatic on unlocked fetch; errors propagate — a failed
-            // record must never be silently swallowed).
+            // record must never be silently swallowed). No cross-process
+            // lock: Lockfile::save is atomic (tempfile + rename), and
+            // concurrent lockfile writers in one working directory
+            // are user error (see the note at merge_component).
             if !was_locked && ctx.lockfile_exists() {
                 if let Some(sha) = &fetched.sha256 {
                     let mut lock = ctx.load_lock()?;

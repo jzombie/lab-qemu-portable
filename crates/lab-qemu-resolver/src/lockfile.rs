@@ -11,7 +11,7 @@
 //! `owner/repo@tag/asset`.
 
 use crate::targets::{Component, HostTarget};
-use github_release_resolver::{Error, Result};
+use github_release_resolver::{validate_single_component, Error, Repo, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -79,7 +79,70 @@ impl Lockfile {
                 path.display()
             )));
         }
+        lock.validate()
+            .map_err(|e| Error::resolution(format!("invalid lockfile {}: {e}", path.display())))?;
         Ok(lock)
+    }
+
+    /// Validation of every field other code trusts blindly:
+    /// path safety (tags: each `/`-segment a single normal component —
+    /// slash tags like `cli/v1.0.0` stay legal, `..`/`.` segments,
+    /// separators, drive prefixes, trailing dots/spaces, and Windows
+    /// reserved stems do not; asset files likewise single components),
+    /// digest shape (64 lowercase-or-any-case hex), URL scheme
+    /// (http/https only), and `github` map-key consistency
+    /// (`key == github_key(repo, tag, asset)`). A hostile lockfile in
+    /// a PR must not be able to aim downloads or cache-dir wipes
+    /// outside the cache root, nor smuggle a non-HTTP URL or a
+    /// malformed digest past the trust-root checks.
+    fn validate(&self) -> Result<()> {
+        fn validate_tag(tag: &str, what: &str) -> Result<()> {
+            if tag.is_empty() {
+                return Err(Error::resolution(format!("empty {what}")));
+            }
+            for seg in tag.split('/') {
+                validate_single_component(seg, &format!("{what} segment in {tag:?}"))?;
+            }
+            Ok(())
+        }
+        fn check_digest(sha256: &str, what: &str) -> Result<()> {
+            if !github_release_resolver::checksum::is_valid_sha256(sha256) {
+                return Err(Error::resolution(format!(
+                    "{what} sha256 {sha256:?} is not a 64-hex SHA-256"
+                )));
+            }
+            Ok(())
+        }
+        fn check_url(url: &str, what: &str) -> Result<()> {
+            if !(url.starts_with("https://") || url.starts_with("http://")) {
+                return Err(Error::resolution(format!(
+                    "{what} url {url:?} is not an http(s) URL"
+                )));
+            }
+            Ok(())
+        }
+        for (name, comp) in &self.components {
+            validate_tag(&comp.tag, &format!("{name} tag"))?;
+            for art in comp.targets.values() {
+                validate_single_component(&art.file, "lockfile asset file")?;
+                check_digest(&art.sha256, "lockfile asset")?;
+                check_url(&art.url, "lockfile asset")?;
+            }
+        }
+        for (key, e) in &self.github {
+            if *key != Self::github_key(&e.repo, &e.tag, &e.asset) {
+                return Err(Error::resolution(format!(
+                    "github entry key {key:?} does not match its repo/tag/asset ({:?}@{}/{})",
+                    e.repo, e.tag, e.asset
+                )));
+            }
+            Repo::parse(&e.repo)?;
+            validate_tag(&e.tag, "github tag")?;
+            validate_single_component(&e.asset, "github asset")?;
+            check_digest(&e.sha256, "github entry")?;
+            check_url(&e.url, "github entry")?;
+        }
+        Ok(())
     }
 
     /// Atomic write (unique temp sibling via tempfile + rename into
@@ -229,6 +292,105 @@ mod tests {
                 .file,
             "virtio-win.iso"
         );
+    }
+
+    #[test]
+    fn load_rejects_traversal_tag_and_asset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lab-qemu.lock.json");
+        for (tag, file) in [
+            ("../../evil", "qemu-portable-linux-x86_64-11.1.4.tar.xz"),
+            ("qemu-v/../evil", "qemu-portable-linux-x86_64-11.1.4.tar.xz"),
+            ("qemu-v11.1.4-77", "../../evil.tar.xz"),
+            ("qemu-v11.1.4-77", "/abs/path.tar.xz"),
+        ] {
+            let mut lock = sample();
+            let comp = lock.components.get_mut("qemu").unwrap();
+            comp.tag = tag.to_string();
+            comp.targets.get_mut("linux-x86_64").unwrap().file = file.to_string();
+            lock.save(&path).unwrap();
+            let err = Lockfile::load(&path).unwrap_err();
+            assert_eq!(
+                err.kind(),
+                github_release_resolver::ErrorKind::Resolution,
+                "tag={tag:?} file={file:?}"
+            );
+        }
+        // Legit slash tags (gh) still load: segments are validated,
+        // and dest-dir encoding handles the slash at the filesystem.
+        let mut lock = sample();
+        lock.github.insert(
+            "o/r@cli/v1.0.0/a.zip".to_string(),
+            GithubEntry {
+                repo: "o/r".to_string(),
+                tag: "cli/v1.0.0".to_string(),
+                asset: "a.zip".to_string(),
+                url: "https://example.invalid/a.zip".to_string(),
+                size: 1,
+                sha256: "c".repeat(64),
+            },
+        );
+        lock.save(&path).unwrap();
+        assert!(Lockfile::load(&path).is_ok());
+    }
+
+    #[test]
+    fn load_rejects_bad_digest_url_and_github_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lab-qemu.lock.json");
+        let expect_bad = |lock: &Lockfile, why: &str| {
+            lock.save(&path).unwrap();
+            let err = Lockfile::load(&path).unwrap_err();
+            assert_eq!(
+                err.kind(),
+                github_release_resolver::ErrorKind::Resolution,
+                "{why}"
+            );
+        };
+        // Non-hex / wrong-length digest.
+        let mut lock = sample();
+        lock.components
+            .get_mut("qemu")
+            .unwrap()
+            .targets
+            .get_mut("linux-x86_64")
+            .unwrap()
+            .sha256 = "not-a-digest".into();
+        expect_bad(&lock, "bad component sha256");
+        // Non-http(s) URL scheme.
+        let mut lock = sample();
+        lock.components
+            .get_mut("qemu")
+            .unwrap()
+            .targets
+            .get_mut("linux-x86_64")
+            .unwrap()
+            .url = "file:///etc/passwd".into();
+        expect_bad(&lock, "file URL");
+        // github map key inconsistent with repo/tag/asset.
+        let mut lock = sample();
+        lock.github.insert(
+            "o/r@v1/other.zip".into(),
+            GithubEntry {
+                repo: "o/r".into(),
+                tag: "v1".into(),
+                asset: "a.zip".into(),
+                url: "https://example.invalid/a.zip".into(),
+                size: 1,
+                sha256: "c".repeat(64),
+            },
+        );
+        expect_bad(&lock, "github key mismatch");
+        // Reserved Windows stem as an asset file.
+        let mut lock = sample();
+        lock.components
+            .get_mut("qemu")
+            .unwrap()
+            .targets
+            .get_mut("linux-x86_64")
+            .unwrap()
+            .file = "NUL.tar.gz".into();
+        expect_bad(&lock, "reserved device stem");
     }
 
     #[test]

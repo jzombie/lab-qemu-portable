@@ -9,9 +9,10 @@
 //!   (`qemu-v*`, `wimlib-v*`, `drivers-*`) and their host-target ->
 //!   asset mapping, including the irregular Windows suffixes;
 //! * the established cache layout under a cache-manager root
-//!   (`qemu-portable/<tag>/`, `wimlib-portable/<tag>/`, versioned
-//!   `virtio-win/<tag>/`) with sentinel reuse, so existing
-//!   windows-headless caches are recognized with zero re-downloads;
+//!   (`qemu-portable/<tag>/<target>/`, `wimlib-portable/<tag>/<target>/`,
+//!   versioned `virtio-win/<tag>/`, `gh/<owner>/<repo>/<tag>/<asset>/`),
+//!   reused only when a destination holds both the verified kept
+//!   archive and its provenance marker (plus the extracted binaries);
 //! * `lab-qemu.lock.json`: exact tags per component (one tested
 //!   combination) + per-target file/URL/size/SHA-256 as the trust root
 //!   for zero-API locked fetches, plus a `github` section for generic
@@ -36,8 +37,8 @@ pub use cache::{announce_cache, cache_root_at, resolve_cache_root, CACHE_DIR_ENV
 pub use lockfile::{ComponentLock, GithubEntry, LockedArtifact, Lockfile, LOCKFILE_NAME};
 pub use profile::{
     dest_dir, fetch_live, fetch_locked, gh_dest_dir, gh_locked_artifact, gh_resolve,
-    gh_resolve_ref, glibc_preflight, interpret_pin, locate_paths, parse_gh_spec, resolve_live,
-    update_lock, verify_locked, GhResolved, LocatedPaths, PinSpec, PreflightCheck, ProfileFetch,
-    VerifyCheck, VerifyReport, GLIBC_FLOOR,
+    gh_resolve_ref, glibc_preflight, interpret_pin, locate_in_dest, locate_paths, parse_gh_spec,
+    resolve_live, update_lock, verify_cached_artifact_at, verify_locked, GhResolved, LocatedPaths,
+    PinSpec, PreflightCheck, ProfileFetch, VerifyCheck, VerifyReport, GLIBC_FLOOR,
 };
 pub use targets::{asset_pattern, Component, HostTarget, RELEASE_REPO};

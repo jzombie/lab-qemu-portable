@@ -1,0 +1,83 @@
+# Coverage-guided fuzz targets for the resolver crates.
+# Standalone (detached) workspace: NOT a member of the root workspace and
+# never published. Run with a nightly toolchain:
+#   cargo +nightly fuzz run <target> -- -max_total_time=60
+[package]
+name = "lab-qemu-portable-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Detach from the parent workspace (the root workspace has explicit members).
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arbitrary = "1"
+tempfile = "3"
+github-release-resolver = { path = "../crates/github-release-resolver" }
+lab-qemu-resolver = { path = "../crates/lab-qemu-resolver" }
+
+# lab-qemu-resolver depends on github-release-resolver by crates.io version
+# only (pre-publish); patch to the local sibling like the root workspace does.
+[patch.crates-io]
+github-release-resolver = { path = "../crates/github-release-resolver" }
+
+[[bin]]
+name = "extract_archive"
+path = "fuzz_targets/extract_archive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "archive_paths"
+path = "fuzz_targets/archive_paths.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "checksum_parse"
+path = "fuzz_targets/checksum_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "glob_match"
+path = "fuzz_targets/glob_match.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "repo_parse"
+path = "fuzz_targets/repo_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lockfile_load"
+path = "fuzz_targets/lockfile_load.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pin_and_targets"
+path = "fuzz_targets/pin_and_targets.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dest_dirs"
+path = "fuzz_targets/dest_dirs.rs"
+test = false
+doc = false
+bench = false

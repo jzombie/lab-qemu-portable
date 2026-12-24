@@ -119,15 +119,20 @@ re-implementing it. Two layers, one-way dependencies:
 - **`lab-qemu-resolver`** — the lab-qemu profile (library + CLI): the three
   streams (`qemu-v*`, `wimlib-v*`, `drivers-*`), host-target → asset mapping
   (incl. `UCRT64`/`CLANGARM64`), the established cache layout
-  (`qemu-portable/<tag>/`, `wimlib-portable/<tag>/`, versioned
-  `virtio-win/<tag>/` — legacy windows-headless trees are recognized with
-  zero re-downloads), and `lab-qemu.lock.json` as the trust root.
+  (`qemu-portable/<tag>/<target>/`, `wimlib-portable/<tag>/<target>/`,
+  versioned `virtio-win/<tag>/`, generic `gh/<owner>/<repo>/<tag>/<asset>/`),
+  and `lab-qemu.lock.json` as the trust root.
 
-The mechanism follows windows-headless's downloader: cache root via
+Cache behavior is strict: an archive destination is a hit only when it
+holds the SHA-256-verified kept archive (`.artifact/<asset>`), its
+provenance marker, and the extracted binaries; anything else is wiped
+and re-fetched. Asset names and lockfile tags are validated as single
+path components (slash tags are percent-encoded into one directory),
+so a crafted lockfile cannot escape the cache root. The
+mechanism follows windows-headless's downloader: cache root via
 cache-manager (`--cache-dir` → `$LAB_QEMU_CACHE_DIR` → workspace `.cache` →
 OS user cache for `com.jzombie.lab-qemu-portable`, announced as
-`cache: <path> (<source>)`), sentinel reuse for complete trees, and
-fail-closed verification. The committed [`lab-qemu.lock.json`](lab-qemu.lock.json)
+`cache: <path> (<source>)`) and fail-closed verification. The committed [`lab-qemu.lock.json`](lab-qemu.lock.json)
 pins one tested combination (`qemu-v11.1.4-77` + `wimlib-v1.14.5-62` +
 `drivers-20261221`) with per-target file/URL/size/SHA-256; regenerate it
 with `lock --update` after canarying a bump.
