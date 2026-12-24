@@ -49,5 +49,8 @@ jobs:
         run: cargo test --workspace
       # Compile-only check of the detached fuzz workspace on stable
       # (actual fuzz runs need nightly + cargo-fuzz; see fuzz/).
+      # Linux only: libfuzzer-sys's build.rs compiles libFuzzer C++
+      # via cc, which fails on windows-latest (MSVC).
       - name: Fuzz targets check
+        if: matrix.os == 'ubuntu-latest'
         run: cargo check --manifest-path fuzz/Cargo.toml --bins --locked
