@@ -1,0 +1,123 @@
+{
+  "action": {
+    "direct": "Download your host's archive from the releases page and run the bundled qemu-system binary with --version.",
+    "transitional": "Skim the Quick start commands or the smoke test to see the expected version, acceleration, and firmware checks before choosing an archive."
+  },
+  "character": {
+    "wants": "Run an accelerated QEMU guest from a downloaded folder without installing QEMU, system libraries, or firmware paths.",
+    "who": "Developers and operators who run headless Windows guests from macOS or Linux hosts, often over SSH, and need a ready-to-run QEMU build."
+  },
+  "evidence": {
+    "action_direct": [
+      "README.md:44",
+      "README.md:45",
+      "scripts/smoke-qemu.sh:80",
+      "scripts/smoke-qemu.sh:81",
+      "scripts/package-qemu-linux.sh:115"
+    ],
+    "action_transitional": [
+      "README.md:42",
+      "scripts/smoke-qemu.sh:89",
+      "scripts/smoke-qemu.sh:107",
+      "scripts/smoke-qemu.sh:6"
+    ],
+    "character_wants": [
+      "scripts/package-qemu-linux.sh:115",
+      "scripts/package-qemu-linux.sh:116",
+      "scripts/package-qemu-windows.sh:103"
+    ],
+    "character_who": [
+      "README.md:14",
+      "scripts/package-qemu-linux.sh:117",
+      "scripts/package-qemu-windows.sh:102"
+    ],
+    "guide_authority": [
+      "README.md:106",
+      "README.md:113",
+      "scripts/smoke-qemu.sh:4",
+      "scripts/select-platforms.py:96"
+    ],
+    "guide_empathy": [
+      "README.md:3",
+      "scripts/package-qemu-linux.sh:38",
+      "scripts/package-qemu-windows.sh:103"
+    ],
+    "outcome_failure": [
+      "README.md:9",
+      "scripts/package-qemu-linux.sh:37",
+      "scripts/package-qemu-linux.sh:38",
+      "scripts/package-qemu-macos.sh:3",
+      "scripts/package-qemu-windows.sh:3"
+    ],
+    "outcome_success": [
+      "scripts/smoke-qemu.sh:113",
+      "scripts/package-qemu-linux.sh:116",
+      "scripts/package-qemu-macos.sh:125",
+      "scripts/package-qemu-windows.sh:101"
+    ],
+    "outcome_transformation": [
+      "README.md:13",
+      "README.md:14",
+      "scripts/package-qemu-linux.sh:117",
+      "scripts/package-qemu-macos.sh:125",
+      "scripts/package-qemu-windows.sh:102",
+      "scripts/smoke-qemu.sh:113"
+    ],
+    "plan_agreement": [
+      "README.md:11",
+      "README.md:113",
+      "scripts/package-qemu-linux.sh:42",
+      "scripts/package-qemu-macos.sh:104",
+      "scripts/package-qemu-windows.sh:101"
+    ],
+    "plan_process": [
+      "README.md:44",
+      "README.md:51",
+      "README.md:57",
+      "scripts/smoke-qemu.sh:80",
+      "scripts/smoke-qemu.sh:81"
+    ],
+    "problem_external": [
+      "scripts/package-qemu-linux.sh:39",
+      "scripts/package-qemu-windows.sh:25",
+      "scripts/scrub-qemu-firmware.py:6"
+    ],
+    "problem_internal": [
+      "README.md:11",
+      "README.md:12",
+      "scripts/smoke-qemu.sh:4",
+      "scripts/package-qemu-windows.sh:105"
+    ],
+    "problem_philosophical": [
+      "scripts/package-qemu-linux.sh:30",
+      "scripts/package-qemu-windows.sh:27",
+      "scripts/package-qemu-windows.sh:3",
+      "scripts/scrub-qemu-firmware.py:2"
+    ],
+    "problem_villain": [
+      "README.md:9",
+      "scripts/package-qemu-linux.sh:37",
+      "scripts/package-qemu-windows.sh:25"
+    ]
+  },
+  "fingerprint": "f87234df055ead33",
+  "guide": {
+    "authority": "Builds are produced by a multi-platform CI pipeline, smoke-tested for version, acceleration, firmware, and headless boot, and shipped with SHA256SUMS.",
+    "empathy": "No one should have to install QEMU or chase system libraries just to boot a headless guest."
+  },
+  "outcome": {
+    "failure": "Without these builds, hosts still need installer or package-manager setup and dependency chasing before a guest can boot.",
+    "success": "A headless guest boots with KVM, HVF, WHPX, or TCG using the bundled firmware and libraries from the extracted folder.",
+    "transformation": "From fighting host-specific QEMU setup to reliably launching headless Windows guests from macOS or Linux."
+  },
+  "plan": {
+    "agreement": "Each release ships firmware, bundled runtime libraries where needed, a Linux glibc floor, adhoc HVF signing on macOS, and SHA256 checksums; Windows zips are CI smoke-tested but not manually run on physical Windows.",
+    "process": "Download your host's archive, extract it, then run the bundled qemu-system binary with an acceleration flag and firmware path."
+  },
+  "problem": {
+    "external": "A user cannot simply extract an archive and run an accelerated guest because QEMU needs installer setup, host libraries, and adjacent firmware files.",
+    "internal": "Users are left unsure whether a downloaded tree will run on their host, especially on native Windows where the zip is CI smoke-tested but not manually validated.",
+    "philosophical": "A portable emulator should run from its own folder with the dependencies and firmware it needs instead of making the user assemble them.",
+    "villain": "QEMU's upstream builds are distributed as installers or system packages that assume installed dependencies and non-relocatable firmware paths."
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "fingerprint": "8778f7ee817d6f7e",
+  "notes": [
+    {
+      "note": "verify-with-smoke-tests [flow-opening]: Rewrite the opening to name what this chapter delivers (full smoke-test procedure, VNC proof) without reusing the previous chapter's 'smoke test proves...' subject.\nknow-validation-limits [flow-body]: Remove or differentiate the repeated Windows-zip CI smoke-test claim; state the validation limit/consequence new to this chapter.\nknow-validation-limits [flow-evidence]: Citing README.md:11-12 must draw a new conclusion (what remains unvalidated) rather than restating the CI smoke-test status.\nmake-firmware-relocatable [slop-vague]: Split the three-sentence paragraph into bullets or separate paragraphs (max 2 cites each).\nbundle-runtime-libraries [arc-opening]: Open with the mechanism as subject (e.g., 'Bundling runtime libraries...') and apply the same to build-and-release-in-ci line 1.\nmake-firmware-relocatable [arc-structure]: Reduce the paragraph to at most 2 cites by splitting sentences into separate paragraphs/bullets.\nmake-firmware-relocatable [verify-claims]: Add a citation in the same paragraph for that claim (e.g., scripts/package-qemu-linux.sh:28, scripts/package-qemu-macos.sh:22, scripts/package-qemu-windows.sh:37).\n",
+      "slug": "book"
+    }
+  ]
+}

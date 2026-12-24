@@ -1,0 +1,20 @@
+{
+  "chapters": [
+    {
+      "beats": [
+        "character",
+        "problem"
+      ],
+      "coordinate": "Developers and operators who run headless Windows guests from macOS or Linux hosts, often over SSH, and need a ready-to-run QEMU build get a portable tree that boots without installing QEMU or chasing host libraries.",
+      "evidence": [
+        "README.md:3"
+      ],
+      "positioning_refs": [
+        "character.who"
+      ],
+      "slug": "run-headless-guest-without-installing",
+      "title": "Run a Headless Guest Without Installing QEMU"
+    }
+  ],
+  "fingerprint": "5234a730d125ca1d"
+}

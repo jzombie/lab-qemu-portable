@@ -1,0 +1,25 @@
+{
+  "fingerprint": "8778f7ee817d6f7e",
+  "prompts": {
+    ".oxdock-framework/positioning-guide.md": "97c98db85b0459e27d2f18d156393b72c7213411b106b150d9b7ee7a0a0c4e8e",
+    "prompts/book-judge.txt": "a6f0570c4e873e5338db78d660b8775038ab6e65b879eb60ce0328e6e0086a2b",
+    "prompts/chapter-fix.txt": "4e4ed5de040ffb5e8d84f0bee8d81365a957fb3204c84d76d52107043e53ec64",
+    "prompts/chapter.txt": "a54ca7c5cb4488fc73cafc68e555750b4dae088602509f73ddcaf9c9bb4fbe68",
+    "prompts/conduct.txt": "773cbda2c54d5c22b792a442c978db06ceef181611121622c94e906710081278",
+    "prompts/edit-tools.txt": "7cb298f65a0b948454e58867beeac9049d7a2376d9003ae5e0ff06532df31144",
+    "prompts/outline.txt": "7705be45650c50342f5fe5f793e1d177cebea0af4551d1fd904be05ef363bd48",
+    "prompts/positioning.txt": "02b4f1a6718f615769c551d93696135f543d6627aa2b0d8beb9690bce179f7c9",
+    "prompts/review.txt": "6662df9143fba4b52a1080b445af795e367a68c6e6d6cb84a8edda727469b750",
+    "prompts/summarize.txt": "4fe4e09831453295dd09f850ad7d4420790dee7f30dd1295af636d8b9fd60f44",
+    "prompts/summary-template.md": "35e5c68b9476a15a6f5f0e406ea954eb961411d7f7ef74a6577f849d4ae6f789",
+    "prompts/urlmap.txt": "9ab0f92b5ea46be88ef7cfcd055740389d69e43eb1bc700049da3321ded6cfd9"
+  },
+  "sources": {
+    "README.md": "4498019d9528b8272ec6f8a326288c647da46753d2f1b4dd672ad5ba0b413200",
+    "scripts/mirror-virtio.sh": "7138f63a41fccbd2e0a4f3316d0cddf106b08c663d16916392c5db529f74bbfe",
+    "scripts/package-qemu-linux.sh": "541aab47877498fe9c3e60d93ddd2148e53911849ad604cf9f771e978afc80b5",
+    "scripts/package-qemu-macos.sh": "83f8d78eed7291b2009d62f51500480526ba7fb173c1abf45395fa094df254c0",
+    "scripts/scrub-qemu-firmware.py": "4374b130bf0127a975d2cf63acfa1d2d5c013247707293ff72742d901f45443c",
+    "scripts/smoke-qemu.sh": "efc504e85bece7f7b278d59b0db980a260faa60f63bd74363efccf2336d3189a"
+  }
+}

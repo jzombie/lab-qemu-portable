@@ -1,0 +1,316 @@
+{
+  "chapters": [
+    {
+      "beats": [
+        "character",
+        "problem"
+      ],
+      "coordinate": "Developers and operators who run headless Windows guests from macOS or Linux hosts, often over SSH, and need a ready-to-run QEMU build extract and run without host setup.",
+      "evidence": [
+        "README.md:3",
+        "README.md:5",
+        "README.md:9",
+        "README.md:20",
+        "scripts/smoke-qemu.sh:4",
+        "scripts/package-qemu-linux.sh:117"
+      ],
+      "positioning_refs": [
+        "character.who",
+        "character.wants",
+        "problem.villain",
+        "problem.external",
+        "problem.internal",
+        "problem.philosophical"
+      ],
+      "slug": "run-headless-guest-without-installing",
+      "title": "Run a Headless Guest Without Installing QEMU"
+    },
+    {
+      "beats": [
+        "guide",
+        "plan"
+      ],
+      "coordinate": "Developers and operators who run headless Windows guests from macOS or Linux hosts, often over SSH, and need a ready-to-run QEMU build choose the right archive.",
+      "evidence": [
+        "README.md:28",
+        "README.md:30",
+        "README.md:32",
+        "README.md:34",
+        "README.md:36",
+        "README.md:38",
+        "README.md:40",
+        "scripts/select-platforms.py:34",
+        "scripts/select-platforms.py:37",
+        "scripts/select-platforms.py:40"
+      ],
+      "positioning_refs": [
+        "guide.empathy",
+        "guide.authority",
+        "plan.process",
+        "plan.agreement",
+        "action.transitional"
+      ],
+      "slug": "choose-your-archive",
+      "title": "Choose the Archive for Your Host"
+    },
+    {
+      "beats": [
+        "action"
+      ],
+      "coordinate": "Developers and operators who run headless Windows guests from macOS or Linux hosts, often over SSH, and need a ready-to-run QEMU build extract and verify a guest.",
+      "evidence": [
+        "README.md:42",
+        "README.md:44",
+        "README.md:50",
+        "README.md:53",
+        "README.md:57",
+        "README.md:74",
+        "README.md:77",
+        "README.md:80",
+        "scripts/smoke-qemu.sh:80",
+        "scripts/package-qemu-linux.sh:115"
+      ],
+      "positioning_refs": [
+        "action.direct",
+        "action.transitional",
+        "plan.process"
+      ],
+      "slug": "extract-and-boot",
+      "title": "Extract and Boot a Guest"
+    },
+    {
+      "beats": [
+        "guide",
+        "plan"
+      ],
+      "coordinate": "Developers and operators who run headless Windows guests from macOS or Linux hosts, often over SSH, and need a ready-to-run QEMU build keep firmware beside the binary.",
+      "evidence": [
+        "README.md:20",
+        "README.md:58",
+        "scripts/package-qemu-linux.sh:28",
+        "scripts/package-qemu-macos.sh:22",
+        "scripts/package-qemu-windows.sh:37"
+      ],
+      "positioning_refs": [
+        "guide.authority",
+        "plan.agreement",
+        "problem.external"
+      ],
+      "slug": "keep-firmware-beside-binary",
+      "title": "Keep Firmware Beside the Binary"
+    },
+    {
+      "beats": [
+        "guide",
+        "plan"
+      ],
+      "coordinate": "Developers and operators who run headless Windows guests from macOS or Linux hosts, often over SSH, and need a ready-to-run QEMU build bundle runtime libraries.",
+      "evidence": [
+        "README.md:6",
+        "README.md:100",
+        "scripts/package-qemu-linux.sh:37",
+        "scripts/package-qemu-linux.sh:84",
+        "scripts/package-qemu-linux.sh:87",
+        "scripts/package-qemu-macos.sh:24",
+        "scripts/package-qemu-macos.sh:31",
+        "scripts/package-qemu-windows.sh:39",
+        "scripts/package-qemu-windows.sh:49"
+      ],
+      "positioning_refs": [
+        "guide.authority",
+        "plan.agreement",
+        "problem.external"
+      ],
+      "slug": "bundle-runtime-libraries",
+      "title": "Bundle Runtime Libraries"
+    },
+    {
+      "beats": [
+        "action"
+      ],
+      "coordinate": "Developers and operators who run headless Windows guests from macOS or Linux hosts, often over SSH, and need a ready-to-run QEMU build make firmware descriptors relocatable.",
+      "evidence": [
+        "README.md:58",
+        "scripts/scrub-qemu-firmware.py:4",
+        "scripts/scrub-qemu-firmware.py:5",
+        "scripts/scrub-qemu-firmware.py:13",
+        "scripts/scrub-qemu-firmware.py:14",
+        "scripts/scrub-qemu-firmware.py:15",
+        "scripts/scrub-qemu-firmware.py:17",
+        "scripts/scrub-qemu-firmware.py:18",
+        "scripts/scrub-qemu-firmware.py:19",
+        "scripts/scrub-qemu-firmware.py:20",
+        "scripts/scrub-qemu-firmware.py:29",
+        "scripts/scrub-qemu-firmware.py:31",
+        "scripts/scrub-qemu-firmware.py:34",
+        "scripts/scrub-qemu-firmware.py:36",
+        "scripts/package-qemu-linux.sh:28",
+        "scripts/package-qemu-macos.sh:22",
+        "scripts/package-qemu-windows.sh:37"
+      ],
+      "positioning_refs": [
+        "guide.authority",
+        "plan.process"
+      ],
+      "slug": "make-firmware-relocatable",
+      "title": "Make Firmware Descriptors Location-Independent"
+    },
+    {
+      "beats": [
+        "failure"
+      ],
+      "coordinate": "Developers and operators who run headless Windows guests from macOS or Linux hosts, often over SSH, and need a ready-to-run QEMU build learn Windows zips are CI-tested only.",
+      "evidence": [
+        "README.md:11",
+        "README.md:12",
+        "README.md:13",
+        "README.md:14",
+        "scripts/smoke-qemu.sh:2",
+        "scripts/smoke-qemu.sh:6"
+      ],
+      "positioning_refs": [
+        "problem.internal",
+        "outcome.failure"
+      ],
+      "slug": "know-validation-limits",
+      "title": "Know the Validation Limits"
+    },
+    {
+      "beats": [
+        "guide",
+        "success"
+      ],
+      "coordinate": "Developers and operators who run headless Windows guests from macOS or Linux hosts, often over SSH, and need a ready-to-run QEMU build verify builds with smoke tests.",
+      "evidence": [
+        "README.md:11",
+        "README.md:106",
+        "scripts/smoke-qemu.sh:4",
+        "scripts/smoke-qemu.sh:80",
+        "scripts/smoke-qemu.sh:87",
+        "scripts/smoke-qemu.sh:91",
+        "scripts/smoke-qemu.sh:107",
+        "scripts/smoke-qemu.sh:113",
+        "scripts/smoke-qemu.sh:134"
+      ],
+      "positioning_refs": [
+        "guide.authority",
+        "outcome.success"
+      ],
+      "slug": "verify-with-smoke-tests",
+      "title": "Verify Builds With Smoke Tests"
+    },
+    {
+      "beats": [
+        "plan",
+        "action"
+      ],
+      "coordinate": "Developers and operators who run headless Windows guests from macOS or Linux hosts, often over SSH, and need a ready-to-run QEMU build build and release across platforms.",
+      "evidence": [
+        "README.md:104",
+        "README.md:106",
+        "README.md:108",
+        "README.md:110",
+        "README.md:111",
+        "README.md:113",
+        "README.md:115",
+        "README.md:118",
+        "README.md:120",
+        "README.md:121",
+        "scripts/select-platforms.py:9",
+        "scripts/select-platforms.py:10",
+        "scripts/select-platforms.py:79",
+        "scripts/select-platforms.py:96",
+        "scripts/resolve-qemu.sh:11",
+        "scripts/resolve-qemu.sh:26"
+      ],
+      "positioning_refs": [
+        "plan.process",
+        "plan.agreement",
+        "action.direct",
+        "guide.authority"
+      ],
+      "slug": "build-and-release-in-ci",
+      "title": "Build and Release Across Platforms"
+    },
+    {
+      "beats": [
+        "action",
+        "success"
+      ],
+      "coordinate": "Developers and operators who run headless Windows guests from macOS or Linux hosts, often over SSH, and need a ready-to-run QEMU build overlay wimlib for WIM workflows.",
+      "evidence": [
+        "README.md:17",
+        "README.md:40",
+        "scripts/package-wimlib.sh:1",
+        "scripts/package-wimlib.sh:4",
+        "scripts/package-wimlib.sh:94",
+        "scripts/package-wimlib.sh:98",
+        "scripts/smoke-wimlib.sh:27",
+        "scripts/smoke-wimlib.sh:35",
+        "scripts/smoke-wimlib.sh:42",
+        "scripts/resolve-wimlib.sh:2",
+        "scripts/resolve-wimlib.sh:11"
+      ],
+      "positioning_refs": [
+        "action.direct",
+        "outcome.success",
+        "guide.authority"
+      ],
+      "slug": "add-wimlib-for-wim-images",
+      "title": "Add wimlib for WIM Capture and Apply"
+    },
+    {
+      "beats": [
+        "action",
+        "success"
+      ],
+      "coordinate": "Developers and operators who run headless Windows guests from macOS or Linux hosts, often over SSH, and need a ready-to-run QEMU build mirror virtio-win drivers.",
+      "evidence": [
+        "README.md:18",
+        "scripts/mirror-virtio.sh:2",
+        "scripts/mirror-virtio.sh:4",
+        "scripts/mirror-virtio.sh:6",
+        "scripts/mirror-virtio.sh:14",
+        "scripts/mirror-virtio.sh:29",
+        "scripts/mirror-virtio.sh:33",
+        "scripts/mirror-virtio.sh:45",
+        "scripts/mirror-virtio.sh:55"
+      ],
+      "positioning_refs": [
+        "action.direct",
+        "outcome.success",
+        "guide.authority"
+      ],
+      "slug": "mirror-virtio-drivers",
+      "title": "Mirror virtio-win Drivers for Guests"
+    },
+    {
+      "beats": [
+        "success",
+        "transformation"
+      ],
+      "coordinate": "Developers and operators who run headless Windows guests from macOS or Linux hosts, often over SSH, and need a ready-to-run QEMU build move to extract-and-run workflow.",
+      "evidence": [
+        "README.md:9",
+        "README.md:100",
+        "README.md:101",
+        "README.md:102",
+        "scripts/package-qemu-linux.sh:112",
+        "scripts/package-qemu-linux.sh:113",
+        "scripts/package-qemu-linux.sh:115",
+        "scripts/package-qemu-linux.sh:116",
+        "scripts/smoke-qemu.sh:113",
+        "scripts/smoke-qemu.sh:119",
+        "scripts/smoke-qemu.sh:134"
+      ],
+      "positioning_refs": [
+        "outcome.success",
+        "outcome.failure",
+        "outcome.transformation"
+      ],
+      "slug": "from-setup-fights-to-extract-and-run",
+      "title": "From Host Setup Fights to Extract and Run"
+    }
+  ],
+  "fingerprint": "8778f7ee817d6f7e"
+}
