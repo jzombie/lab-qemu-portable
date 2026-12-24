@@ -6,6 +6,7 @@ documentation = "https://docs.rs/lab-qemu-resolver"
 keywords = ["qemu", "wimlib", "virtio", "github", "release"]
 categories = ["command-line-utilities"]
 publish = true
+autobins = false
 
 edition.workspace = true
 license.workspace = true
@@ -15,6 +16,10 @@ rust-version.workspace = true
 [lib]
 name = "lab_qemu_resolver"
 path = "src/lib.rs"
+
+[[bin]]
+name = "lab-qemu"
+path = "src/bin/lab-qemu-resolver.rs"
 
 [dependencies]
 github-release-resolver.workspace = true
@@ -27,3 +32,6 @@ clap.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+flate2.workspace = true
+sha2.workspace = true
+tar.workspace = true

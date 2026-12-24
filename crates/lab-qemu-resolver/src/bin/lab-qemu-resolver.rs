@@ -22,7 +22,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 #[derive(Parser, Debug)]
-#[command(name = "lab-qemu-resolver", version, about = "lab-qemu-portable resolver (QEMU / wimlib / virtio-win), lockfile-first, plus a generic `gh` passthrough", long_about = None)]
+#[command(name = "lab-qemu", version, about = "lab-qemu-portable resolver (QEMU / wimlib / virtio-win), lockfile-first, plus a generic `gh` passthrough", long_about = None, after_help = "Examples:\n  lab-qemu fetch                  # qemu per embedded/local lock (zero API calls)\n  lab-qemu paths qemu --json      # locate cached qemu binaries\n  lab-qemu fetch --all            # + wimlib and virtio-win.iso\n  lab-qemu paths --json           # locate every cached binary\n  lab-qemu gh fetch owner/repo@tag asset.zip\n\nWith no <cache>/lab-qemu.lock.json, the embedded tested pins are used; `lab-qemu lock --update` writes your own pins there.")]
 struct Cli {
     /// Machine-readable JSON on stdout (progress/errors stay on stderr).
     #[arg(long, global = true)]
@@ -33,17 +33,19 @@ struct Cli {
     locked: bool,
     /// Cache root override (wins over $LAB_QEMU_CACHE_DIR, workspace
     /// discovery, and the OS user cache).
-    #[arg(long, global = true, value_name = "DIR")]
+    #[arg(long, global = true, value_name = "DIR", hide_short_help = true)]
     cache_dir: Option<PathBuf>,
     /// Host platform override, e.g. `linux-x86_64`, `macos-arm64`,
     /// `windows-x86_64` (default: current host).
-    #[arg(long, global = true, value_name = "OS-ARCH")]
+    #[arg(long, global = true, value_name = "OS-ARCH", hide_short_help = true)]
     target: Option<String>,
-    /// Lockfile path (default: $LAB_QEMU_LOCKFILE or ./lab-qemu.lock.json).
-    #[arg(long, global = true, value_name = "PATH")]
+    /// Lockfile path (default: <cache>/lab-qemu.lock.json, embedded
+    /// tested pins until `lock --update` writes one; $LAB_QEMU_LOCKFILE
+    /// also respected).
+    #[arg(long, global = true, value_name = "PATH", hide_short_help = true)]
     lockfile: Option<PathBuf>,
     /// GitHub token (default: $GITHUB_TOKEN, then $GH_TOKEN).
-    #[arg(long, global = true, value_name = "PAT")]
+    #[arg(long, global = true, value_name = "PAT", hide_short_help = true)]
     token: Option<String>,
     /// GitHub API base URL override (advanced/testing).
     #[arg(long, global = true, value_name = "URL", hide = true)]
@@ -58,24 +60,25 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Resolve one component+target to a concrete artifact.
-    Resolve {
-        /// Component: qemu | wimlib | virtio-win.
-        component: Option<String>,
-        #[arg(long = "component")]
-        component_flag: Option<String>,
-        /// Exact tag, series prefix (e.g. qemu-v11.1.4), or `latest`.
-        #[arg(long)]
-        pin: Option<String>,
-    },
-    /// Resolve (unless locked) + download + verify + cache + extract.
-    /// virtio-win caches the ISO file only.
+    /// Download + verify + cache + extract. Defaults to qemu only;
+    /// --all adds wimlib and virtio-win.iso. Locked (zero API calls)
+    /// unless --pin names a component.
     Fetch {
+        /// Component: qemu | wimlib | virtio-win (default: qemu).
         component: Option<String>,
         #[arg(long = "component")]
         component_flag: Option<String>,
         #[arg(long)]
         pin: Option<String>,
+        /// Fetch every component (qemu + wimlib + virtio-win, ~950 MB).
+        #[arg(long)]
+        all: bool,
+    },
+    /// Locate already-cached binaries (never downloads).
+    Paths {
+        component: Option<String>,
+        #[arg(long = "component")]
+        component_flag: Option<String>,
     },
     /// Check cached artifacts against the lock (or a live --pin).
     Verify {
@@ -88,7 +91,18 @@ enum Command {
         #[arg(long = "all-targets")]
         all_targets: bool,
     },
-    /// Read lab-qemu.lock.json, or regenerate it with --update.
+    /// Resolve one component+target to a concrete artifact.
+    Resolve {
+        /// Component: qemu | wimlib | virtio-win.
+        component: Option<String>,
+        #[arg(long = "component")]
+        component_flag: Option<String>,
+        /// Exact tag, series prefix (e.g. qemu-v11.1.4), or `latest`.
+        #[arg(long)]
+        pin: Option<String>,
+    },
+    /// Read lab-qemu.lock.json (or the embedded pins), or regenerate
+    /// a local lockfile with --update.
     Lock {
         #[arg(long)]
         update: bool,
@@ -97,12 +111,6 @@ enum Command {
         component_flag: Option<String>,
         #[arg(long)]
         pin: Option<String>,
-    },
-    /// Locate already-cached binaries (never downloads).
-    Paths {
-        component: Option<String>,
-        #[arg(long = "component")]
-        component_flag: Option<String>,
     },
     /// Generic GitHub passthrough (any repo, same machinery).
     Gh {
@@ -254,12 +262,102 @@ fn format_progress(done: u64, total: u64, elapsed_secs: f64) -> String {
     }
 }
 
+/// The lock file: the tested pins shipped in the binary, as the
+/// single embedded constant. Tier-3 fallback when neither an
+/// explicit lockfile nor `<cache_root>/lab-qemu.lock.json` exists,
+/// so first-run fetch/resolve/verify need zero GitHub API calls and
+/// write nothing to the working directory.
+const EMBEDDED_LAB_QEMU_LOCKFILE: &str = r##"{
+  "version": 1,
+  "repo": "jzombie/lab-qemu-portable",
+  "components": {
+    "qemu": {
+      "tag": "qemu-v11.1.4-77",
+      "targets": {
+        "linux-aarch64": {
+          "file": "qemu-portable-linux-aarch64-11.1.4.tar.xz",
+          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/qemu-v11.1.4-77/qemu-portable-linux-aarch64-11.1.4.tar.xz",
+          "size": 71868424,
+          "sha256": "5bf617e40e22a88c7df8dc61d16d932f7c319643a674e05b48bc57f56bc0cb32"
+        },
+        "linux-x86_64": {
+          "file": "qemu-portable-linux-x86_64-11.1.4.tar.xz",
+          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/qemu-v11.1.4-77/qemu-portable-linux-x86_64-11.1.4.tar.xz",
+          "size": 66195832,
+          "sha256": "e06856bdb5f8081b00527e7a9a347eb2f0a0526b0b924cd62e69930df5b6228c"
+        },
+        "macos-arm64": {
+          "file": "qemu-portable-macos-arm64-11.1.4.tar.gz",
+          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/qemu-v11.1.4-77/qemu-portable-macos-arm64-11.1.4.tar.gz",
+          "size": 35443989,
+          "sha256": "08f981297451fcb5a588522dcf02697a798b2fb0bce565a30ebff292d6e1d66a"
+        },
+        "windows-aarch64": {
+          "file": "qemu-portable-win-arm64-CLANGARM64-11.1.4.zip",
+          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/qemu-v11.1.4-77/qemu-portable-win-arm64-CLANGARM64-11.1.4.zip",
+          "size": 221321454,
+          "sha256": "be4e09e0933948c68e116bd26cf9784bbe6eb13ac2898f8e54b72dd87b402b10"
+        },
+        "windows-x86_64": {
+          "file": "qemu-portable-win-x64-UCRT64-11.1.4.zip",
+          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/qemu-v11.1.4-77/qemu-portable-win-x64-UCRT64-11.1.4.zip",
+          "size": 173874779,
+          "sha256": "302e44b89a951e6d02e9706f5fda226ed9216e8f96eb722752d8d3b916a2af2e"
+        }
+      }
+    },
+    "virtio-win": {
+      "tag": "drivers-20261221",
+      "targets": {
+        "any": {
+          "file": "virtio-win.iso",
+          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/drivers-20261221/virtio-win.iso",
+          "size": 877373440,
+          "sha256": "303f7ae40dad495d6ae474fdc571df58958a4dbc5c37a522d80f9a203867949d"
+        }
+      }
+    },
+    "wimlib": {
+      "tag": "wimlib-v1.14.5-62",
+      "targets": {
+        "linux-aarch64": {
+          "file": "wimlib-portable-linux-aarch64-1.14.5.tar.xz",
+          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/wimlib-v1.14.5-62/wimlib-portable-linux-aarch64-1.14.5.tar.xz",
+          "size": 1246960,
+          "sha256": "49faa8407e659d3fde0468cdcc8e6e6dfeafed4c200a27b0f00b8a758f292d74"
+        },
+        "linux-x86_64": {
+          "file": "wimlib-portable-linux-x86_64-1.14.5.tar.xz",
+          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/wimlib-v1.14.5-62/wimlib-portable-linux-x86_64-1.14.5.tar.xz",
+          "size": 1365644,
+          "sha256": "53de554989750efcdb8bbe8589a12aa760ab50fa8f20319aaa67d814d7d946de"
+        },
+        "macos-arm64": {
+          "file": "wimlib-portable-macos-arm64-1.14.5.tar.gz",
+          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/wimlib-v1.14.5-62/wimlib-portable-macos-arm64-1.14.5.tar.gz",
+          "size": 1736529,
+          "sha256": "d71647745e1e28d25f587e302d2ab928e5de239cd09d1d1dc06bfc3d355df38e"
+        },
+        "windows-x86_64": {
+          "file": "wimlib-portable-win-x64-UCRT64-1.14.5.zip",
+          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/wimlib-v1.14.5-62/wimlib-portable-win-x64-UCRT64-1.14.5.zip",
+          "size": 3182432,
+          "sha256": "941e84eddf2adbba67113107a38bdcb55f58aab58b731b34b4f74cf411ad62b1"
+        }
+      }
+    }
+  }
+}"##;
+
 struct Ctx {
     json: bool,
     quiet: bool,
     locked: bool,
     explicit_cache: Option<PathBuf>,
-    lockfile_path: PathBuf,
+    /// `--lockfile` / `$LAB_QEMU_LOCKFILE` when given. A missing
+    /// explicitly-named lockfile is an error, never a silent fallback
+    /// to the cache or embedded locks.
+    explicit_lockfile: Option<PathBuf>,
     target: HostTarget,
     token: Option<String>,
     api_base_url: String,
@@ -285,16 +383,45 @@ impl Ctx {
             &cache_file,
         )?)
     }
-    fn lockfile_exists(&self) -> bool {
-        self.lockfile_path.is_file()
+    /// Effective lockfile path: explicit wins; otherwise
+    /// `<cache_root>/lab-qemu.lock.json`. Never the working directory.
+    fn lockfile_path(&self, root: &CacheRoot) -> PathBuf {
+        self.explicit_lockfile
+            .clone()
+            .unwrap_or_else(|| root.path().join(LOCKFILE_NAME))
     }
-    fn load_lock(&self) -> FResult<Lockfile> {
-        Ok(Lockfile::load(&self.lockfile_path)?)
+    fn lockfile_file_exists(&self, root: &CacheRoot) -> bool {
+        self.lockfile_path(root).is_file()
     }
-    /// Locked is explicit, or implicit whenever a lockfile is present and
-    /// no live pin was given.
+    /// Load the effective lock, in precedence order: explicit path
+    /// (strict — missing is an error), then the cache-root lockfile,
+    /// then the embedded tested pins.
+    fn load_lock(&self, root: &CacheRoot) -> FResult<Lockfile> {
+        let path = self.lockfile_path(root);
+        if path.is_file() || self.explicit_lockfile.is_some() {
+            Ok(Lockfile::load(&path)?)
+        } else {
+            Ok(Lockfile::parse_str(EMBEDDED_LAB_QEMU_LOCKFILE)?)
+        }
+    }
+    /// Load the effective lock for read-only commands. An explicit
+    /// `--lockfile`/`$LAB_QEMU_LOCKFILE` is read directly — no
+    /// cache-root discovery (and no `cache:` announcement) at all, so
+    /// offline lockfile queries work in minimal containers. Without
+    /// an explicit path this falls back to the normal cache-root
+    /// lookup (tier 2, then embedded).
+    fn load_lock_offline(&self) -> FResult<Lockfile> {
+        if let Some(path) = &self.explicit_lockfile {
+            return Ok(Lockfile::load(path)?);
+        }
+        let (root, _src) = self.cache_root()?;
+        self.load_lock(&root)
+    }
+    /// Locked is explicit, or implicit whenever no live pin was given:
+    /// with no local lockfile the embedded tested pins apply, so a
+    /// lock is always available by default.
     fn locked_effective(&self, pin_given: bool) -> bool {
-        self.locked || (!pin_given && self.lockfile_exists())
+        self.locked || !pin_given
     }
 }
 
@@ -394,22 +521,18 @@ async fn run(cli: Cli) -> FResult<()> {
             .map(|s| s.trim().to_string())
             .find(|s| !s.is_empty())
     });
-    let lockfile_path = cli
-        .lockfile
-        .clone()
-        .or_else(|| {
-            std::env::var("LAB_QEMU_LOCKFILE")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .map(PathBuf::from)
-        })
-        .unwrap_or_else(|| PathBuf::from(LOCKFILE_NAME));
+    let explicit_lockfile = cli.lockfile.clone().or_else(|| {
+        std::env::var("LAB_QEMU_LOCKFILE")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+    });
     let ctx = Ctx {
         json: cli.json,
         quiet: cli.quiet,
         locked: cli.locked,
         explicit_cache: cli.cache_dir.clone(),
-        lockfile_path: lockfile_path.clone(),
+        explicit_lockfile,
         target,
         token,
         api_base_url: cli
@@ -428,7 +551,8 @@ async fn run(cli: Cli) -> FResult<()> {
             component,
             component_flag,
             pin,
-        } => cmd_fetch(&ctx, merge_component(component, component_flag)?, pin).await,
+            all,
+        } => cmd_fetch(&ctx, merge_component(component, component_flag)?, pin, all).await,
         Command::Verify {
             component,
             component_flag,
@@ -473,7 +597,8 @@ async fn cmd_resolve(ctx: &Ctx, component: Option<Component>, pin: Option<String
         Some(comp) => {
             if let Some(pin) = &pin {
                 // Live lookup needs a client (and thus a cache root);
-                // locked resolution below must not touch cache discovery.
+                // locked resolution reads the effective lock directly
+                // (explicit path bypasses cache discovery entirely).
                 let (root, _src) = ctx.cache_root()?;
                 let client = ctx.client(&root)?;
                 let (_rel, artifact) = resolve_live(&client, comp, pin, ctx.target).await?;
@@ -492,7 +617,7 @@ async fn cmd_resolve(ctx: &Ctx, component: Option<Component>, pin: Option<String
                 }
                 Ok(())
             } else if ctx.locked_effective(false) {
-                let lock = ctx.load_lock()?;
+                let lock = ctx.load_lock_offline()?;
                 let locked = lock.artifact(comp, ctx.target)?;
                 let tag = lock.tag(comp)?.to_string();
                 let v = serde_json::json!({
@@ -524,7 +649,7 @@ async fn cmd_resolve(ctx: &Ctx, component: Option<Component>, pin: Option<String
                     "resolve (all components) needs a lockfile; pass a component and --pin for a live lookup",
                 ));
             }
-            let lock = ctx.load_lock()?;
+            let lock = ctx.load_lock_offline()?;
             let mut artifacts = Vec::new();
             for comp in Component::all() {
                 let locked = lock.artifact(comp, ctx.target)?;
@@ -549,9 +674,19 @@ async fn cmd_resolve(ctx: &Ctx, component: Option<Component>, pin: Option<String
     }
 }
 
-async fn cmd_fetch(ctx: &Ctx, component: Option<Component>, pin: Option<String>) -> FResult<()> {
+async fn cmd_fetch(
+    ctx: &Ctx,
+    component: Option<Component>,
+    pin: Option<String>,
+    all: bool,
+) -> FResult<()> {
     if ctx.locked && pin.is_some() {
         return Err(usage("--pin cannot be combined with --locked"));
+    }
+    if all && component.is_some() {
+        return Err(usage(
+            "--all fetches every component; drop the component argument",
+        ));
     }
     let (root, _src) = ctx.cache_root()?;
     let mut progress = ProgressPrinter::new(ctx.quiet);
@@ -567,10 +702,13 @@ async fn cmd_fetch(ctx: &Ctx, component: Option<Component>, pin: Option<String>)
             .await?,
         ]
     } else if ctx.locked_effective(false) {
-        let lock = ctx.load_lock()?;
+        let lock = ctx.load_lock(&root)?;
+        // Bare fetch defaults to qemu only (~35 MB); --all pulls wimlib
+        // and the 877 MB virtio-win.iso too.
         let comps: Vec<Component> = match component {
             Some(c) => vec![c],
-            None => Component::all().to_vec(),
+            None if all => Component::all().to_vec(),
+            None => vec![Component::Qemu],
         };
         let client = ctx.client(&root)?;
         fetch_locked(&client, &lock, &root, &comps, ctx.target, &mut |d, t| {
@@ -629,7 +767,7 @@ async fn cmd_fetch(ctx: &Ctx, component: Option<Component>, pin: Option<String>)
         }
         merged
     } else {
-        let lock = ctx.load_lock().ok();
+        let lock = ctx.load_lock(&root).ok();
         locate_paths(&root, ctx.target, lock.as_ref())
     };
     let artifacts: Vec<serde_json::Value> = fetched
@@ -692,13 +830,8 @@ async fn cmd_verify(
         let client = ctx.client(&root)?;
         verify_live_pin(ctx, &client, &root, comp, pin).await?
     } else {
-        if !ctx.locked_effective(false) && !ctx.lockfile_exists() {
-            return Err(Error::resolution(
-                "verify needs a lockfile (or --pin <pin> with a component)".to_string(),
-            )
-            .into());
-        }
-        let lock = ctx.load_lock()?;
+        // Effective lock: explicit, else cache lockfile, else embedded.
+        let lock = ctx.load_lock(&root)?;
         let mut report = verify_locked(&lock, &root, ctx.target, all_targets).await;
         if let Some(comp) = component {
             report.checks.retain(|c| c.component == comp.as_str());
@@ -791,7 +924,7 @@ async fn cmd_lock(
         if pin.is_some() {
             return Err(usage("--pin needs --update"));
         }
-        let lock = ctx.load_lock()?;
+        let lock = ctx.load_lock_offline()?;
         let v = serde_json::to_value(&lock).unwrap_or(serde_json::Value::Null);
         if ctx.json {
             print_json(ctx, &v);
@@ -815,16 +948,25 @@ async fn cmd_lock(
             Component::all().iter().map(|c| (*c, None)).collect()
         }
     };
-    let existing = if ctx.lockfile_exists() {
-        Some(ctx.load_lock()?)
-    } else {
+    // Seed from the effective lock so unmentioned components and the
+    // github section carry over. A not-yet-existing write target
+    // (e.g. a fresh `--lockfile <path>` being bootstrapped) must not
+    // fail the strict explicit-load: seed from the embedded pins for
+    // a partial update, or from nothing when every component is
+    // being (re)pinned anyway.
+    let updating_all = component.is_none();
+    let existing = if ctx.lockfile_file_exists(&root) {
+        Some(ctx.load_lock(&root)?)
+    } else if updating_all {
         None
+    } else {
+        Some(Lockfile::parse_str(EMBEDDED_LAB_QEMU_LOCKFILE)?)
     };
     let client = ctx.client(&root)?;
     let mut progress = ProgressPrinter::new(ctx.quiet);
     let lock = update_lock(&client, existing, &updates, &mut |d, t| progress.add(d, t)).await?;
     progress.finish();
-    lock.save(&ctx.lockfile_path)?;
+    lock.save(&ctx.lockfile_path(&root))?;
     if ctx.json {
         print_json(
             ctx,
@@ -836,14 +978,23 @@ async fn cmd_lock(
                 println!("updated {} -> {}", comp.as_str(), c.tag);
             }
         }
-        eprintln!("wrote {}", ctx.lockfile_path.display());
+        eprintln!("wrote {}", ctx.lockfile_path(&root).display());
     }
     Ok(())
 }
 
 async fn cmd_paths(ctx: &Ctx, component: Option<Component>) -> FResult<()> {
     let (root, _src) = ctx.cache_root()?;
-    let lock = ctx.load_lock().ok();
+    // Local lock only: with the embedded lock, tag-scoped lookup would
+    // miss caches fetched at other tags (--pin); scanning finds any.
+    // An explicit `--lockfile` (or an existing cache lockfile) is
+    // strict here too: a missing/corrupt named file fails closed
+    // instead of silently falling back to an unscoped scan.
+    let lock = if ctx.explicit_lockfile.is_some() || ctx.lockfile_file_exists(&root) {
+        Some(ctx.load_lock(&root)?)
+    } else {
+        None
+    };
     let located = locate_paths(&root, ctx.target, lock.as_ref());
     let wanted: Vec<(&str, &Option<PathBuf>)> = match component {
         Some(Component::Qemu) => vec![
@@ -891,8 +1042,18 @@ async fn cmd_paths(ctx: &Ctx, component: Option<Component>) -> FResult<()> {
     if missing.is_empty() {
         Ok(())
     } else {
+        // Bare `fetch` installs qemu only, so the hint must match what
+        // actually closes the gap: `--all` when wimlib/virtio-win are
+        // among the missing, the single component otherwise.
+        let hint = match component {
+            Some(c) => format!("lab-qemu fetch {}", c.as_str()),
+            None if missing.contains(&"wimlib_imagex") || missing.contains(&"virtio_iso") => {
+                "lab-qemu fetch --all".to_string()
+            }
+            None => "lab-qemu fetch".to_string(),
+        };
         Err(Error::io(format!(
-            "cached binaries missing: {} (run `lab-qemu-resolver fetch --locked`)",
+            "cached binaries missing: {} (run `{hint}`)",
             missing.join(", ")
         ))
         .into())
@@ -908,9 +1069,9 @@ async fn cmd_gh(ctx: &Ctx, cmd: GhCommand) -> FResult<()> {
             let (repo, ref_str) = parse_gh_spec(&spec)?;
             let selector = selector_from(&asset);
             let artifact = if ctx.locked {
-                // Locked resolution reads only the lockfile: no cache
-                // discovery, no client.
-                let lock = ctx.load_lock()?;
+                // Locked resolution reads only the lockfile: no client,
+                // and an explicit --lockfile skips cache discovery.
+                let lock = ctx.load_lock_offline()?;
                 gh_locked_from_lock(ctx, &lock, &repo, &ref_str, &selector)?
             } else {
                 let (root, _src) = ctx.cache_root()?;
@@ -961,7 +1122,7 @@ async fn cmd_gh(ctx: &Ctx, cmd: GhCommand) -> FResult<()> {
             let mut progress = ProgressPrinter::new(ctx.quiet);
 
             let (artifact, expected_sha, was_locked) = if ctx.locked {
-                let lock = ctx.load_lock()?;
+                let lock = ctx.load_lock(&root)?;
                 let art = gh_locked_from_lock(ctx, &lock, &repo, &ref_str, &selector)?;
                 let sha = art.sha256.clone();
                 (art, sha, true)
@@ -993,9 +1154,9 @@ async fn cmd_gh(ctx: &Ctx, cmd: GhCommand) -> FResult<()> {
             // lock: Lockfile::save is atomic (tempfile + rename), and
             // concurrent lockfile writers in one working directory
             // are user error (see the note at merge_component).
-            if !was_locked && ctx.lockfile_exists() {
+            if !was_locked && ctx.lockfile_file_exists(&root) {
                 if let Some(sha) = &fetched.sha256 {
-                    let mut lock = ctx.load_lock()?;
+                    let mut lock = ctx.load_lock(&root)?;
                     lock.record_github(GithubEntry {
                         repo: artifact.repo.clone(),
                         tag: artifact.tag.clone(),
@@ -1004,7 +1165,7 @@ async fn cmd_gh(ctx: &Ctx, cmd: GhCommand) -> FResult<()> {
                         size: artifact.size,
                         sha256: sha.clone(),
                     });
-                    lock.save(&ctx.lockfile_path)?;
+                    lock.save(&ctx.lockfile_path(&root))?;
                 }
             }
             let v = serde_json::json!({
@@ -1091,5 +1252,28 @@ fn gh_locked_from_lock(
             selector.pattern()
         ))
         .into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `EMBEDDED_LAB_QEMU_LOCKFILE` must parse/validate and cover every supported
+    /// target of every component, so the embedded fallback is
+    /// complete by construction.
+    #[test]
+    fn embedded_lab_qemu_lockfile_covers_every_supported_target() {
+        let lock = Lockfile::parse_str(EMBEDDED_LAB_QEMU_LOCKFILE).unwrap();
+        for component in Component::all() {
+            lock.tag(component).unwrap();
+            if component == Component::VirtioWin {
+                lock.artifact(component, HostTarget::LinuxX86_64).unwrap();
+            } else {
+                for target in component.supported_targets() {
+                    lock.artifact(component, *target).unwrap();
+                }
+            }
+        }
     }
 }

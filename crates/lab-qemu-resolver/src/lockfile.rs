@@ -67,21 +67,30 @@ impl Lockfile {
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path).map_err(|e| {
             Error::resolution(format!(
-                "reading lockfile {}: {e} (run `lab-qemu-resolver lock --update` to create one)",
+                "reading lockfile {}: {e} (run `lab-qemu lock --update` to create one)",
                 path.display()
             ))
         })?;
-        let lock: Lockfile = serde_json::from_str(&text)
-            .map_err(|e| Error::resolution(format!("parsing lockfile {}: {e}", path.display())))?;
+        Self::parse_text(&text, &format!("lockfile {}", path.display()))
+    }
+
+    /// Parse + validate lockfile JSON text (used for the CLI's embedded
+    /// default lock; see lab-qemu-resolver's bin).
+    pub fn parse_str(text: &str) -> Result<Self> {
+        Self::parse_text(text, "lockfile")
+    }
+
+    fn parse_text(text: &str, source: &str) -> Result<Self> {
+        let lock: Lockfile = serde_json::from_str(text)
+            .map_err(|e| Error::resolution(format!("parsing {source}: {e}")))?;
         if lock.version != 1 {
             return Err(Error::resolution(format!(
-                "unsupported lockfile version {} in {} (this build reads version 1)",
-                lock.version,
-                path.display()
+                "unsupported lockfile version {} in {source} (this build reads version 1)",
+                lock.version
             )));
         }
         lock.validate()
-            .map_err(|e| Error::resolution(format!("invalid lockfile {}: {e}", path.display())))?;
+            .map_err(|e| Error::resolution(format!("invalid {source}: {e}")))?;
         Ok(lock)
     }
 

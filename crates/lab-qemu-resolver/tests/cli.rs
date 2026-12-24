@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_lab-qemu-resolver")
+    env!("CARGO_BIN_EXE_lab-qemu")
 }
 
 fn tempdir() -> tempfile::TempDir {
@@ -76,6 +76,7 @@ fn run(args: &[&str]) -> Out {
     let o = Command::new(bin())
         .args(args)
         .env_remove("LAB_QEMU_CACHE_DIR")
+        .env_remove("LAB_QEMU_LOCKFILE")
         .output()
         .unwrap();
     Out {
@@ -296,4 +297,427 @@ fn live_resolve_pin_via_loopback_exercises_ctx_client() {
     assert!(cache.join("reqwest-drive/cache_storage.bin").is_file());
     assert!(cache.join("reqwest-drive/cache_storage.bin.lock").is_file());
     // TempDir drop removes the tree.
+}
+
+fn run_in(dir: &Path, args: &[&str]) -> Out {
+    let o = Command::new(bin())
+        .args(args)
+        .current_dir(dir)
+        .env_remove("LAB_QEMU_CACHE_DIR")
+        .env_remove("LAB_QEMU_LOCKFILE")
+        .output()
+        .unwrap();
+    Out {
+        code: o.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+    }
+}
+
+/// No --lockfile, nothing in CWD, nothing in the cache root: the
+/// embedded tested pins apply (zero API calls), and no lockfile is
+/// materialized anywhere.
+#[test]
+fn embedded_lock_used_when_no_lockfile_anywhere() {
+    let dir = tempdir();
+    let cwd = dir.path().join("cwd");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let cache = dir.path().join("cache");
+    let cache_s = cache.to_string_lossy().into_owned();
+    let o = run_in(
+        &cwd,
+        &[
+            "resolve",
+            "qemu",
+            "--json",
+            "-q",
+            "--cache-dir",
+            &cache_s,
+            "--target",
+            "macos-arm64",
+        ],
+    );
+    assert_eq!(o.code, 0, "stdout: {} stderr: {}", o.stdout, o.stderr);
+    let v: serde_json::Value = serde_json::from_str(&o.stdout).unwrap();
+    assert_eq!(v["checksum_source"], "lock");
+    assert_eq!(v["tag"], "qemu-v11.1.4-77");
+    assert!(!cwd.join("lab-qemu.lock.json").exists());
+    assert!(!cache.join("lab-qemu.lock.json").exists());
+}
+
+/// `<cache_root>/lab-qemu.lock.json` (tier 2) wins over the embedded
+/// pins (tier 3) when no explicit --lockfile is given.
+#[test]
+fn cache_lockfile_takes_precedence_over_embedded() {
+    let dir = tempdir();
+    let cwd = dir.path().join("cwd");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let cache = dir.path().join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let custom = serde_json::json!({
+        "version": 1,
+        "repo": "jzombie/lab-qemu-portable",
+        "components": {"qemu": {"tag": "qemu-v0.0.1-1", "targets": {
+            "macos-arm64": {"file": "qemu-x.tar.gz", "url": "https://example.invalid/qemu-x.tar.gz", "size": 1, "sha256": "c".repeat(64)}
+        }}},
+    });
+    std::fs::write(
+        cache.join("lab-qemu.lock.json"),
+        serde_json::to_string_pretty(&custom).unwrap(),
+    )
+    .unwrap();
+    let cache_s = cache.to_string_lossy().into_owned();
+    let o = run_in(
+        &cwd,
+        &[
+            "resolve",
+            "qemu",
+            "--json",
+            "-q",
+            "--cache-dir",
+            &cache_s,
+            "--target",
+            "macos-arm64",
+        ],
+    );
+    assert_eq!(o.code, 0, "stdout: {} stderr: {}", o.stdout, o.stderr);
+    let v: serde_json::Value = serde_json::from_str(&o.stdout).unwrap();
+    assert_eq!(v["tag"], "qemu-v0.0.1-1");
+}
+
+#[test]
+fn fetch_all_with_component_is_usage_error() {
+    let dir = tempdir();
+    let cwd = dir.path().join("cwd");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let cache_s = dir.path().join("cache").to_string_lossy().into_owned();
+    let o = run_in(
+        &cwd,
+        &["fetch", "--all", "qemu", "-q", "--cache-dir", &cache_s],
+    );
+    assert_eq!(o.code, 2, "stdout: {} stderr: {}", o.stdout, o.stderr);
+}
+
+/// Loopback releases API serving one qemu release with all five
+/// target assets, each carrying an API digest (so `lock --update`
+/// needs no downloads). Used by the bootstrap test below.
+fn start_loopback_releases_api() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let asset_names = [
+        "qemu-portable-linux-x86_64-99.0.1.tar.xz",
+        "qemu-portable-linux-aarch64-99.0.1.tar.xz",
+        "qemu-portable-macos-arm64-99.0.1.tar.gz",
+        "qemu-portable-win-x64-UCRT64-99.0.1.zip",
+        "qemu-portable-win-arm64-CLANGARM64-99.0.1.zip",
+    ];
+    let assets: Vec<serde_json::Value> = asset_names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            serde_json::json!({
+                "name": name,
+                "size": 123,
+                "browser_download_url": format!("https://example.invalid/{name}"),
+                "digest": format!("sha256:{:064x}", i + 1),
+            })
+        })
+        .collect();
+    let release = serde_json::json!([{
+        "tag_name": "qemu-v99.0.1-1",
+        "draft": false,
+        "prerelease": false,
+        "published_at": "2026-01-01T00:00:00Z",
+        "assets": assets,
+    }]);
+    let body = serde_json::to_string(&release).unwrap().into_bytes();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let body = body.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 8192];
+                let _ = stream.read(&mut buf);
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body);
+            });
+        }
+    });
+    base
+}
+
+/// SEV-1 regression: `lock --update --lockfile <not-yet-existing>`
+/// must bootstrap a new lockfile (seeded from the embedded pins for
+/// unmentioned components), not fail the strict explicit-load.
+#[test]
+fn lock_update_creates_missing_explicit_lockfile() {
+    let base = start_loopback_releases_api();
+    let dir = tempdir();
+    let cwd = dir.path().join("cwd");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let cache_s = dir.path().join("cache").to_string_lossy().into_owned();
+    let new_lock = dir.path().join("sub").join("lab-qemu.lock.json");
+    let new_lock_s = new_lock.to_string_lossy().into_owned();
+    let o = run_in(
+        &cwd,
+        &[
+            "--api-base-url",
+            &base,
+            "--cache-dir",
+            &cache_s,
+            "--target",
+            "linux-x86_64",
+            "lock",
+            "--update",
+            "qemu",
+            "--lockfile",
+            &new_lock_s,
+            "--json",
+            "-q",
+        ],
+    );
+    assert_eq!(o.code, 0, "stdout: {} stderr: {}", o.stdout, o.stderr);
+    assert!(
+        new_lock.is_file(),
+        "lockfile was not created at {new_lock_s}"
+    );
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&new_lock).unwrap()).unwrap();
+    assert_eq!(v["components"]["qemu"]["tag"], "qemu-v99.0.1-1");
+    // Unmentioned components are seeded from the embedded pins.
+    assert_eq!(v["components"]["wimlib"]["tag"], "wimlib-v1.14.5-62");
+    assert_eq!(v["components"]["virtio-win"]["tag"], "drivers-20261221");
+}
+
+/// SEV-3 regression: a locked read with an explicit `--lockfile`
+/// must not perform cache-root discovery (no `cache:` announcement
+/// on stderr, no --cache-dir needed).
+#[test]
+fn locked_resolve_explicit_lockfile_skips_cache_discovery() {
+    let dir = tempdir();
+    let cwd = dir.path().join("cwd");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let lock = write_lock(dir.path());
+    let lock_s = lock.to_string_lossy().into_owned();
+    let o = run_in(
+        &cwd,
+        &[
+            "resolve",
+            "qemu",
+            "--locked",
+            "--json",
+            "--lockfile",
+            &lock_s,
+            "--target",
+            "macos-arm64",
+        ],
+    );
+    assert_eq!(o.code, 0, "stdout: {} stderr: {}", o.stdout, o.stderr);
+    assert!(
+        !o.stderr.contains("cache:"),
+        "explicit lockfile read announced a cache root: {}",
+        o.stderr
+    );
+    let v: serde_json::Value = serde_json::from_str(&o.stdout).unwrap();
+    assert_eq!(v["tag"], "qemu-v11.1.4-77");
+}
+
+/// SEV-4 regression: `paths` with a missing/corrupt explicit
+/// `--lockfile` fails closed (resolution exit 3) instead of silently
+/// falling back to scanning cached tags.
+#[test]
+fn paths_missing_or_corrupt_explicit_lockfile_fails_closed() {
+    let dir = tempdir();
+    let cache = dir.path().join("cache");
+    fabricate_cache(&cache);
+    let cache_s = cache.to_string_lossy().into_owned();
+
+    let missing_s = dir
+        .path()
+        .join("does-not-exist.lock.json")
+        .to_string_lossy()
+        .into_owned();
+    let o = run(&[
+        "paths",
+        "-q",
+        "--cache-dir",
+        &cache_s,
+        "--lockfile",
+        &missing_s,
+        "--target",
+        "linux-x86_64",
+    ]);
+    assert_eq!(o.code, 3, "stdout: {} stderr: {}", o.stdout, o.stderr);
+
+    let corrupt = dir.path().join("corrupt.lock.json");
+    std::fs::write(&corrupt, b"not json").unwrap();
+    let corrupt_s = corrupt.to_string_lossy().into_owned();
+    let o = run(&[
+        "paths",
+        "-q",
+        "--cache-dir",
+        &cache_s,
+        "--lockfile",
+        &corrupt_s,
+        "--target",
+        "linux-x86_64",
+    ]);
+    assert_eq!(o.code, 3, "stdout: {} stderr: {}", o.stdout, o.stderr);
+}
+
+/// Build a minimal qemu-portable tar.gz (extracted binaries at the
+/// layout `locate_in_dest` expects) served by the download stub.
+fn make_qemu_tar_gz() -> (Vec<u8>, String) {
+    use sha2::{Digest, Sha256};
+    let mut gz: Vec<u8> = Vec::new();
+    {
+        let enc = flate2::write::GzEncoder::new(&mut gz, flate2::Compression::default());
+        let mut tar = tar::Builder::new(enc);
+        for name in [
+            "qemu-portable/bin/qemu-system-x86_64",
+            "qemu-portable/bin/qemu-img",
+        ] {
+            let data: &[u8] = b"x";
+            let mut header = tar::Header::new_gnu();
+            header.set_path(name).unwrap();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            tar.append_data(&mut header, name, data).unwrap();
+        }
+        tar.finish().unwrap();
+        let enc = tar.into_inner().unwrap();
+        enc.finish().unwrap();
+    }
+    let sha: String = Sha256::digest(&gz)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    (gz, sha)
+}
+
+/// Loopback download server: serves `archive` at any `/dl/qemu*`
+/// path, 404s everything else, and records every requested path.
+fn start_loopback_download_server(
+    archive: Vec<u8>,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let requests_thread = requests.clone();
+    let archive = std::sync::Arc::new(archive);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let requests = requests_thread.clone();
+            let archive = archive.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                requests.lock().unwrap().push(path.clone());
+                let (status, body): (&str, Vec<u8>) = if path.starts_with("/dl/qemu") {
+                    ("200 OK", archive.to_vec())
+                } else {
+                    ("404 Not Found", b"nope".to_vec())
+                };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body);
+            });
+        }
+    });
+    (base, requests)
+}
+
+/// Directive: bare `fetch` (locked, no component, no `--all`) must
+/// download qemu only — no wimlib or virtio-win requests at all.
+#[test]
+fn bare_fetch_downloads_only_qemu() {
+    let (archive, sha) = make_qemu_tar_gz();
+    let (base, requests) = start_loopback_download_server(archive.clone());
+    let dir = tempdir();
+    let cwd = dir.path().join("cwd");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let cache = dir.path().join("cache");
+    let cache_s = cache.to_string_lossy().into_owned();
+    let lock = serde_json::json!({
+        "version": 1,
+        "repo": "jzombie/lab-qemu-portable",
+        "components": {
+            "qemu": {"tag": "qemu-v99.0.1-1", "targets": {
+                "linux-x86_64": {
+                    "file": "qemu-portable-linux-x86_64-99.0.1.tar.gz",
+                    "url": format!("{base}/dl/qemu-portable-linux-x86_64-99.0.1.tar.gz"),
+                    "size": archive.len(),
+                    "sha256": sha,
+                },
+            }},
+            "wimlib": {"tag": "wimlib-v99.0.1-1", "targets": {
+                "linux-x86_64": locked("wimlib-portable-linux-x86_64-99.0.1.tar.gz"),
+            }},
+            "virtio-win": {"tag": "drivers-20261221", "targets": {"any": {
+                "file": "virtio-win.iso",
+                "url": format!("{base}/dl/virtio-win.iso"),
+                "size": 1,
+                "sha256": "c".repeat(64),
+            }}},
+        },
+    });
+    // Point wimlib's URL at the stub too, so any stray request is recorded.
+    let mut lock = lock;
+    lock["components"]["wimlib"]["targets"]["linux-x86_64"]["url"] = serde_json::Value::String(
+        format!("{base}/dl/wimlib-portable-linux-x86_64-99.0.1.tar.gz"),
+    );
+    let lock_path = dir.path().join("lab-qemu.lock.json");
+    std::fs::write(&lock_path, serde_json::to_string_pretty(&lock).unwrap()).unwrap();
+    let lock_s = lock_path.to_string_lossy().into_owned();
+
+    let o = run_in(
+        &cwd,
+        &[
+            "fetch",
+            "--json",
+            "-q",
+            "--cache-dir",
+            &cache_s,
+            "--lockfile",
+            &lock_s,
+            "--target",
+            "linux-x86_64",
+        ],
+    );
+    assert_eq!(o.code, 0, "stdout: {} stderr: {}", o.stdout, o.stderr);
+    let v: serde_json::Value = serde_json::from_str(&o.stdout).unwrap();
+    let artifacts = v["artifacts"].as_array().unwrap();
+    assert_eq!(artifacts.len(), 1);
+    assert_eq!(artifacts[0]["component"], "qemu");
+    assert!(v["paths"]["qemu_system"]
+        .as_str()
+        .unwrap()
+        .ends_with("qemu-system-x86_64"));
+
+    let seen = requests.lock().unwrap().join("\n");
+    assert!(
+        seen.contains("/dl/qemu"),
+        "qemu download never requested; requests:\n{seen}"
+    );
+    assert!(
+        !seen.contains("wimlib"),
+        "bare fetch requested wimlib:\n{seen}"
+    );
+    assert!(
+        !seen.contains("virtio"),
+        "bare fetch requested virtio-win:\n{seen}"
+    );
 }

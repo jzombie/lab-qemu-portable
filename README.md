@@ -132,23 +132,25 @@ so a crafted lockfile cannot escape the cache root. The
 mechanism follows windows-headless's downloader: cache root via
 cache-manager (`--cache-dir` → `$LAB_QEMU_CACHE_DIR` → workspace `.cache` →
 OS user cache for `com.jzombie.lab-qemu-portable`, announced as
-`cache: <path> (<source>)`) and fail-closed verification. The committed [`lab-qemu.lock.json`](lab-qemu.lock.json)
-pins one tested combination (`qemu-v11.1.4-77` + `wimlib-v1.14.5-62` +
-`drivers-20261221`) with per-target file/URL/size/SHA-256; regenerate it
-with `lock --update` after canarying a bump.
+`cache: <path> (<source>)`) and fail-closed verification. The tested
+pin set (`qemu-v11.1.4-77` + `wimlib-v1.14.5-62` + `drivers-20261221`,
+per-target file/URL/size/SHA-256) is the single `EMBEDDED_LAB_QEMU_LOCKFILE`
+constant in the `lab-qemu` binary source; `lock --update` writes
+your own pins to `<cache>/lab-qemu.lock.json` (or an explicit
+`--lockfile`) after canarying a bump.
 
 ```bash
 # Consumer / pipeline (locked: zero API calls, fails closed)
-lab-qemu-resolver fetch --locked --json
-lab-qemu-resolver paths --json       # { qemu_system, qemu_img, wimlib_imagex, virtio_iso }
-lab-qemu-resolver verify --locked
+lab-qemu fetch --locked --all --json
+lab-qemu paths --json       # { qemu_system, qemu_img, wimlib_imagex, virtio_iso }
+lab-qemu verify --locked
 
 # Maintainer lock bump
-lab-qemu-resolver lock --update qemu --pin qemu-v11.1.4   # series -> newest rebuild
-lab-qemu-resolver verify --locked
+lab-qemu lock --update qemu --pin qemu-v11.1.4   # series -> newest rebuild
+lab-qemu verify --locked qemu
 
 # Sideload any GitHub artifact with the same machinery
-lab-qemu-resolver gh fetch PowerShell/Win32-OpenSSH@10.0.0.0p2-Preview \
+lab-qemu gh fetch PowerShell/Win32-OpenSSH@10.0.0.0p2-Preview \
     --asset OpenSSH-Win64.zip --json
 ```
 
@@ -189,22 +191,25 @@ scripts/scrub-qemu-firmware.py      # make firmware descriptors location-indepen
 scripts/mirror-virtio.sh            # rsync virtio-win ISO + ISO-magic/sha256 verify
 Cargo.toml / Cargo.lock             # virtual Rust workspace (resolver crates)
 crates/github-release-resolver/     # generic GitHub-release resolver library
-crates/lab-qemu-resolver/           # lab-qemu profile library + CLI (src/bin/)
-lab-qemu.lock.json                  # committed tested pin set (lockfile trust root)
+crates/lab-qemu-resolver/           # lab-qemu profile library + CLI (src/bin/); EMBEDDED_LAB_QEMU_LOCKFILE const = tested pins
 .github/workflows/rust-ci.yml       # path-filtered Rust fmt/clippy/test (3 OSes)
 ```
 
 ## Resolver CLI
 
-`lab-qemu-resolver` fetches the builds above with SHA-256 verification
-against the committed `lab-qemu.lock.json` (zero API calls when locked):
+`lab-qemu` (from the `lab-qemu-resolver` crate) fetches the builds above
+with SHA-256 verification. No lockfile setup needed — tested pins are
+embedded, and all state lives in the cache root:
 
 ```bash
 cargo install lab-qemu-resolver
-lab-qemu-resolver lock --update   # pin current tested combination
-lab-qemu-resolver fetch           # download + verify + extract per lock
-lab-qemu-resolver paths --json    # cached qemu/wimlib/virtio locations
-lab-qemu-resolver verify          # re-check cache against the lock
+lab-qemu fetch                    # qemu only, per embedded pins (zero API calls)
+lab-qemu paths qemu --json        # {"qemu_system": "...", "qemu_img": "..."}
+lab-qemu verify qemu              # re-check qemu against the lock
+lab-qemu fetch --all              # + wimlib and virtio-win.iso
+lab-qemu paths --json             # all cached qemu/wimlib/virtio locations
+lab-qemu verify                   # re-check everything against the lock
+lab-qemu lock --update            # optional: pin your own versions
 ```
 
 It also fetches arbitrary GitHub releases (`gh fetch owner/repo@ref asset`).
