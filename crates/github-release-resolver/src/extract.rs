@@ -223,7 +223,7 @@ struct CappedWriter<'a> {
 
 impl Write for CappedWriter<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        if *self.total + buf.len() as u64 > self.max {
+        if buf.len() as u64 > self.max.saturating_sub(*self.total) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "extraction exceeds maximum total decompressed size",
@@ -245,6 +245,25 @@ fn write_capped<R: Read>(
     total: &mut u64,
     max: u64,
 ) -> Result<()> {
+    // A previous entry may have created a symlink at this exact path;
+    // File::create would silently follow it and write through the link.
+    // Reject instead — duplicate names are never a legitimate archive.
+    match std::fs::symlink_metadata(out_path) {
+        Ok(md) if md.file_type().is_symlink() => {
+            return Err(Error::extraction(format!(
+                "refusing to write through symlink entry: {}",
+                out_path.display()
+            )));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(Error::extraction(format!(
+                "inspecting {}: {e}",
+                out_path.display()
+            )));
+        }
+    }
     let file = std::fs::File::create(out_path)
         .map_err(|e| Error::extraction(format!("creating {}: {e}", out_path.display())))?;
     let mut w = CappedWriter { file, total, max };
@@ -256,7 +275,8 @@ fn write_capped<R: Read>(
         if n == 0 {
             break;
         }
-        w.write(&buf[..n])
+        // write_all, not write: a short write must loop, never drop bytes.
+        w.write_all(&buf[..n])
             .map_err(|e| Error::extraction(format!("writing {}: {e}", out_path.display())))?;
     }
     drop(w);
@@ -376,11 +396,23 @@ fn extract_zip<R: Read + std::io::Seek>(
             let dir = ensure_parent_dir(dest, &rel)?;
             apply_mode(&dir, unix_mode, true)?;
         } else if is_symlink {
-            let mut target = String::new();
-            entry
-                .read_to_string(&mut target)
+            // Capped read: a symlink target is a path, never megabytes.
+            // (Uncapped read_to_string here bypassed the size cap and
+            // would happily allocate a whole decompression bomb.)
+            const MAX_LINK_TARGET: u64 = 4096;
+            let mut target_bytes = Vec::new();
+            (&mut entry)
+                .take(MAX_LINK_TARGET + 1)
+                .read_to_end(&mut target_bytes)
                 .map_err(|e| Error::extraction(format!("reading zip symlink target: {e}")))?;
-            resolve_link_target(&parent, target.trim())?;
+            if target_bytes.len() as u64 > MAX_LINK_TARGET {
+                return Err(Error::extraction(format!(
+                    "zip symlink target exceeds {MAX_LINK_TARGET} bytes: {raw_name:?}"
+                )));
+            }
+            let target_owned = String::from_utf8_lossy(&target_bytes).into_owned();
+            let target = target_owned.trim();
+            resolve_link_target(&parent, target)?;
             let parent_dir = ensure_parent_dir(dest, &parent)?;
             let out = parent_dir.join(rel.file_name().unwrap());
             create_symlink(target.trim(), &out)?;
@@ -536,6 +568,48 @@ mod tests {
         let dest = root.join("out");
         std::fs::create_dir(&dest).unwrap();
         assert!(extract_archive(&archive, "a.tar.gz", &dest, &ExtractOptions::default()).is_err());
+        // TempDir drop removes the tree.
+    }
+
+    #[test]
+    fn tar_symlink_then_regular_write_through_rejected() {
+        let root_dir = test_dir();
+        let root = root_dir.path();
+        let mut buf = Vec::new();
+        {
+            let gz = flate2::write::GzEncoder::new(&mut buf, flate2::Compression::default());
+            let mut tb = tar::Builder::new(gz);
+            // Legit payload first.
+            let mut h = tar::Header::new_gnu();
+            h.set_size(8);
+            h.set_mode(0o644);
+            h.set_entry_type(tar::EntryType::Regular);
+            tb.append_data(&mut h, "target.txt", &b"ORIGINAL"[..])
+                .unwrap();
+            // Inward-pointing symlink at `link`.
+            let mut h = tar::Header::new_gnu();
+            h.set_size(0);
+            h.set_mode(0o777);
+            h.set_entry_type(tar::EntryType::Symlink);
+            h.set_link_name("target.txt").unwrap();
+            tb.append_data(&mut h, "link", &[][..]).unwrap();
+            // Hostile second entry reusing the symlink name: must not
+            // write through it into target.txt.
+            let mut h = tar::Header::new_gnu();
+            h.set_size(5);
+            h.set_mode(0o644);
+            h.set_entry_type(tar::EntryType::Regular);
+            tb.append_data(&mut h, "link", &b"PWNED"[..]).unwrap();
+            tb.finish().unwrap();
+        }
+        let archive = root.join("a.tar.gz");
+        std::fs::write(&archive, buf).unwrap();
+        let dest = root.join("out");
+        std::fs::create_dir(&dest).unwrap();
+        let err =
+            extract_archive(&archive, "a.tar.gz", &dest, &ExtractOptions::default()).unwrap_err();
+        assert_eq!(err.kind(), crate::ErrorKind::Extraction);
+        assert_eq!(std::fs::read(dest.join("target.txt")).unwrap(), b"ORIGINAL");
         // TempDir drop removes the tree.
     }
 

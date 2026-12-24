@@ -384,10 +384,10 @@ pub async fn fetch_locked(
     for &component in components {
         let (tag, locked, artifact) = artifact_from_locked(lock, component, target)?;
         let dest = dest_dir(root, component, &tag);
-        root.group(component.cache_group())
-            .subgroup(&tag)
-            .ensure_dir()
-            .map_err(|e| Error::io(format!("creating cache group {}: {e}", dest.display())))?;
+        // NOTE: do not pre-create the leaf dest dir here — ensure_cached
+        // installs by renaming its staging tree onto dest, which fails
+        // on Windows when dest already exists. It creates the parent
+        // itself; the cache-manager group dirs are part of that path.
         if component == Component::VirtioWin {
             let iso = dest.join("virtio-win.iso");
             if iso.is_file() {
@@ -395,10 +395,6 @@ pub async fn fetch_locked(
                 if !actual.eq_ignore_ascii_case(&locked.sha256) {
                     // Stale/corrupt cache: clear so ensure downloads fresh.
                     let _ = tokio::fs::remove_dir_all(&dest).await;
-                    root.group(component.cache_group())
-                        .subgroup(&tag)
-                        .ensure_dir()
-                        .map_err(|e| Error::io(format!("recreating cache group: {e}")))?;
                 }
             }
         }
@@ -442,10 +438,8 @@ pub async fn fetch_live(
         )));
     };
     let dest = dest_dir(root, component, &release.tag_name);
-    root.group(component.cache_group())
-        .subgroup(&release.tag_name)
-        .ensure_dir()
-        .map_err(|e| Error::io(format!("creating cache group {}: {e}", dest.display())))?;
+    // No leaf ensure_dir: ensure_cached creates the parent and installs
+    // via rename onto dest (pre-creating dest breaks Windows cold cache).
     let mut req = EnsureRequest::new(artifact.clone(), dest);
     req.expected_sha256 = Some(sha);
     req.progress = Some(progress);
@@ -770,8 +764,8 @@ pub fn glibc_preflight(target: HostTarget) -> PreflightCheck {
             required,
             ok: true,
             detail: format!(
-                "host glibc {maj}.{min} meets the {} portable floor",
-                GLIBC_FLOOR.0
+                "host glibc {maj}.{min} meets the {}.{} portable floor",
+                GLIBC_FLOOR.0, GLIBC_FLOOR.1
             ),
         },
         Some((maj, min)) => PreflightCheck {

@@ -462,9 +462,10 @@ async fn run(cli: Cli) -> FResult<()> {
 async fn cmd_resolve(ctx: &Ctx, component: Option<Component>, pin: Option<String>) -> FResult<()> {
     match component {
         Some(comp) => {
-            let (root, _src) = ctx.cache_root()?;
-            let _ = root;
             if let Some(pin) = &pin {
+                // Live lookup needs a client (and thus a cache root);
+                // locked resolution below must not touch cache discovery.
+                let (root, _src) = ctx.cache_root()?;
                 let client = ctx.client(&root)?;
                 let (_rel, artifact) = resolve_live(&client, comp, pin, ctx.target).await?;
                 let v = artifact_json(comp, ctx.target, &artifact);
@@ -886,13 +887,15 @@ async fn cmd_gh(ctx: &Ctx, cmd: GhCommand) -> FResult<()> {
             let Some(asset) = asset else {
                 return Err(usage("gh resolve needs --asset <pattern>"));
             };
-            let (root, _src) = ctx.cache_root()?;
             let (repo, ref_str) = parse_gh_spec(&spec)?;
             let selector = selector_from(&asset);
             let artifact = if ctx.locked {
+                // Locked resolution reads only the lockfile: no cache
+                // discovery, no client.
                 let lock = ctx.load_lock()?;
                 gh_locked_from_lock(ctx, &lock, &repo, &ref_str, &selector)?
             } else {
+                let (root, _src) = ctx.cache_root()?;
                 let client = ctx.client(&root)?;
                 let resolved =
                     gh_resolve_with_ref(ctx, &client, &repo, &ref_str, &selector).await?;
@@ -953,11 +956,8 @@ async fn cmd_gh(ctx: &Ctx, cmd: GhCommand) -> FResult<()> {
             };
             let client = ctx.client(&root)?;
             let dest = gh_dest_dir(&root, &repo, &artifact.tag);
-            root.group("gh")
-                .subgroup(format!("{}-{}", repo.owner, repo.name))
-                .subgroup(&artifact.tag)
-                .ensure_dir()
-                .map_err(|e| Error::io(format!("creating gh cache group: {e}")))?;
+            // No leaf ensure_dir (see profile fetch): ensure_cached
+            // creates the parent and installs via rename onto dest.
             let mut req = EnsureRequest::new(artifact.clone(), dest.clone());
             req.expected_sha256 = expected_sha.clone();
             let mut progress_fn = |d: u64, t: u64| progress.add(d, t);
@@ -969,20 +969,21 @@ async fn cmd_gh(ctx: &Ctx, cmd: GhCommand) -> FResult<()> {
             } else {
                 dest.join(&artifact.asset)
             };
-            // Record into an existing lockfile's `github` section.
+            // Record into an existing lockfile's `github` section
+            // (automatic on unlocked fetch; errors propagate — a failed
+            // record must never be silently swallowed).
             if !was_locked && ctx.lockfile_exists() {
-                if let Ok(mut lock) = ctx.load_lock() {
-                    if let Some(sha) = &fetched.sha256 {
-                        lock.record_github(GithubEntry {
-                            repo: artifact.repo.clone(),
-                            tag: artifact.tag.clone(),
-                            asset: artifact.asset.clone(),
-                            url: artifact.url.clone(),
-                            size: artifact.size,
-                            sha256: sha.clone(),
-                        });
-                        let _ = lock.save(&ctx.lockfile_path);
-                    }
+                if let Some(sha) = &fetched.sha256 {
+                    let mut lock = ctx.load_lock()?;
+                    lock.record_github(GithubEntry {
+                        repo: artifact.repo.clone(),
+                        tag: artifact.tag.clone(),
+                        asset: artifact.asset.clone(),
+                        url: artifact.url.clone(),
+                        size: artifact.size,
+                        sha256: sha.clone(),
+                    });
+                    lock.save(&ctx.lockfile_path)?;
                 }
             }
             let v = serde_json::json!({

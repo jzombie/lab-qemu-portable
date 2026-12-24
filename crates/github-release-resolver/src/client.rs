@@ -9,17 +9,32 @@
 //!   unauthenticated calls share the 60 req/hr per-IP bucket.
 //! * Small responses (release lists, checksum sidecars) go through the
 //!   reqwest-drive middleware stack — SIMD single-file cache respecting
-//!   response headers, plus throttling/backoff retries. The cache file
-//!   lives under the caller's cache-manager root (persistent across runs),
-//!   or process-scoped under the discovered `.cache` when none is given.
+//!   response headers, plus throttling/backoff retries. Caches are
+//!   process-scoped under the discovered `.cache` for now; a persistent
+//!   cache file under the caller's cache-manager root is pending
+//!   `simd-r-drive` native locking (see [`GithubClient::with_cache_file`]).
 //! * Large asset downloads are streaming GETs with `CacheBypass` (the
 //!   middleware cache never buffers multi-hundred-MB bodies), hashed
 //!   on the fly — no HEAD probes against release asset URLs.
 //!
 //! Note: reqwest-drive's store is thread-safe within a process but not
-//! multi-process safe for concurrent writers to the same file; share one
-//! client/cache file per process (the advisory cache lock in
-//! [`crate::ensure_cached`] serializes artifact installs).
+//! multi-process safe for concurrent writers to the same file: the
+//! `simd-r-drive` handle keeps an in-memory index, tail offset, and
+//! mmap for its whole lifetime, so a per-request lock cannot help —
+//! any lock must wrap the entire handle lifetime. That invariant
+//! belongs to `simd-r-drive` itself (`DataStore::open` owning an
+//! exclusive lock, returning a typed busy error), with `reqwest-drive`
+//! owning the contention/fallback policy; `cache-manager` stays out
+//! of it (layout only). Until that native locking lands, the
+//! persistent-file constructor below is stubbed with `todo!()` and
+//! must not run — this crate deliberately carries no workaround
+//! sidecar lock of its own. (The advisory lock in
+//! [`crate::ensure_cached`] is a separate pattern: it serializes
+//! artifact installs, not the drive store.)
+//!
+//! Timeouts: connect and per-read timeouts (30s) bound stalled sockets
+//! without a total deadline that would abort large downloads; the
+//! throttle middleware retries 429/5xx with backoff on top.
 
 use crate::checksum::{parse_sha256sums, parse_sidecar};
 use crate::error::{Error, Result};
@@ -27,10 +42,11 @@ use crate::model::{
     artifact_from, resolve_from_releases, select_asset, Artifact, AssetSelector, ChecksumSource,
     Ref, Release, Repo,
 };
-use reqwest_drive::{CacheBypass, CachePolicy, ThrottlePolicy};
+use reqwest_drive::{CacheBypass, CachePolicy, DriveCache, DriveThrottleBackoff, ThrottlePolicy};
 use reqwest_middleware::ClientWithMiddleware;
 use sha2::{Digest, Sha256};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 
@@ -62,6 +78,28 @@ fn throttle_policy() -> ThrottlePolicy {
     }
 }
 
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Build the middleware client over a reqwest client with explicit
+/// timeouts (reqwest-drive's `init_client_with_cache_and_throttle` uses
+/// `Client::new()` — no timeouts at all, so a stalled socket hangs
+/// forever). Middleware order matches reqwest-drive's helper.
+fn http_client(
+    cache: Arc<DriveCache>,
+    throttle: Arc<DriveThrottleBackoff>,
+) -> Result<ClientWithMiddleware> {
+    let inner = reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(READ_TIMEOUT)
+        .build()
+        .map_err(|e| Error::io(format!("building HTTP client: {e}")))?;
+    Ok(reqwest_middleware::ClientBuilder::new(inner)
+        .with_arc(cache)
+        .with_arc(throttle)
+        .build())
+}
+
 pub struct GithubClient {
     base_url: String,
     token: Option<String>,
@@ -84,36 +122,33 @@ impl GithubClient {
         Ok(GithubClient {
             base_url: base_url.trim_end_matches('/').to_string(),
             token,
-            http: reqwest_drive::init_client_with_cache_and_throttle(cache, throttle),
+            http: http_client(cache, throttle)?,
         })
     }
 
     /// Client with a persistent reqwest-drive cache file (typically
     /// `<cache-root>/reqwest-drive/cache_storage.bin` via cache-manager,
-    /// so API responses survive across CLI invocations). Parent directory
-    /// is created if missing.
+    /// so API responses survive across CLI invocations).
+    ///
+    /// TODO: blocked on `simd-r-drive` owning the lock natively —
+    /// `DataStore::open` must acquire an exclusive lock (sidecar file,
+    /// held for the store's whole lifetime) and return a typed busy
+    /// error, with `reqwest-drive` applying the fallback policy
+    /// (process-scoped store) on contention. Until that lands this
+    /// constructor must not run: opening a persistent store here
+    /// without the native lock risks multi-process corruption, and
+    /// this crate carries no workaround lock of its own.
     pub fn with_cache_file(
         token: Option<String>,
         base_url: &str,
         cache_file: &Path,
     ) -> Result<Self> {
-        if let Some(parent) = cache_file.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    Error::io(format!(
-                        "creating reqwest-drive cache dir {}: {e}",
-                        parent.display()
-                    ))
-                })?;
-            }
-        }
-        let (cache, throttle) =
-            reqwest_drive::init_cache_with_throttle(cache_file, cache_policy(), throttle_policy());
-        Ok(GithubClient {
-            base_url: base_url.trim_end_matches('/').to_string(),
-            token,
-            http: reqwest_drive::init_client_with_cache_and_throttle(cache, throttle),
-        })
+        let _ = (token, base_url, cache_file);
+        todo!(
+            "persistent reqwest-drive cache pending simd-r-drive native locking \
+             (DataStore::open owns the exclusive lock; reqwest-drive owns the \
+             process-scoped fallback policy)"
+        )
     }
 
     pub fn base_url(&self) -> &str {

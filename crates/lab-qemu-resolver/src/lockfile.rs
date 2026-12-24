@@ -14,6 +14,7 @@ use crate::targets::{Component, HostTarget};
 use github_release_resolver::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::Path;
 
 pub const LOCKFILE_NAME: &str = "lab-qemu.lock.json";
@@ -81,21 +82,33 @@ impl Lockfile {
         Ok(lock)
     }
 
-    /// Atomic write (temp sibling + rename), pretty JSON, sorted keys.
+    /// Atomic write (unique temp sibling via tempfile + rename into
+    /// place), pretty JSON, sorted keys. The temp file lives in the
+    /// target directory (same filesystem for the rename) and is
+    /// deleted on any error path via RAII.
     pub fn save(&self, path: &Path) -> Result<()> {
         let text = serde_json::to_string_pretty(self)
             .map_err(|e| Error::io(format!("serializing lockfile: {e}")))?;
-        let tmp = path.with_extension("lock.json.tmp");
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| Error::io(format!("creating {}: {e}", parent.display())))?;
-            }
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+        if let Some(parent) = parent {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| Error::io(format!("creating {}: {e}", parent.display())))?;
         }
-        std::fs::write(&tmp, format!("{text}\n"))
-            .map_err(|e| Error::io(format!("writing {}: {e}", tmp.display())))?;
-        std::fs::rename(&tmp, path)
-            .map_err(|e| Error::io(format!("installing lockfile {}: {e}", path.display())))?;
+        let dir = parent.unwrap_or_else(|| Path::new("."));
+        let mut tmp = tempfile::Builder::new()
+            .prefix(".lab-qemu-lock-")
+            .suffix(".tmp")
+            .tempfile_in(dir)
+            .map_err(|e| Error::io(format!("creating temp lockfile in {}: {e}", dir.display())))?;
+        tmp.write_all(format!("{text}\n").as_bytes())
+            .map_err(|e| Error::io(format!("writing lockfile: {e}")))?;
+        tmp.persist(path).map_err(|e| {
+            Error::io(format!(
+                "installing lockfile {}: {}",
+                path.display(),
+                e.error
+            ))
+        })?;
         Ok(())
     }
 
@@ -216,5 +229,26 @@ mod tests {
                 .file,
             "virtio-win.iso"
         );
+    }
+
+    #[test]
+    fn save_overwrites_atomically_without_litter() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join("lab-qemu.lock.json");
+        let lock = sample();
+        lock.save(&path).unwrap();
+        assert_eq!(Lockfile::load(&path).unwrap(), lock);
+        // Second save replaces in place (persist onto an existing file).
+        let mut updated = lock.clone();
+        updated.version = 1;
+        updated.save(&path).unwrap();
+        assert_eq!(Lockfile::load(&path).unwrap(), updated);
+        // No temp-file litter left in the directory.
+        let names: Vec<String> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["lab-qemu.lock.json".to_string()]);
     }
 }

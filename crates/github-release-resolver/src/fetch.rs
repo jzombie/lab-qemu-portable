@@ -94,7 +94,7 @@ struct LockGuard {
 }
 impl Drop for LockGuard {
     fn drop(&mut self) {
-        let _ = fs2::FileExt::unlock(&self.file);
+        let _ = fs4::FileExt::unlock(&self.file);
     }
 }
 
@@ -116,9 +116,9 @@ async fn acquire_lock(dest_dir: &Path) -> Result<LockGuard> {
         .map_err(|e| Error::io(format!("opening cache lock {}: {e}", lock_path.display())))?;
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
-        match fs2::FileExt::try_lock_exclusive(&file) {
+        match fs4::FileExt::try_lock(&file) {
             Ok(()) => return Ok(LockGuard { file }),
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+            Err(fs4::TryLockError::WouldBlock) => {
                 if Instant::now() > deadline {
                     return Err(Error::io(format!(
                         "timed out waiting for cache lock {} (another resolver process is running?)",
@@ -127,7 +127,7 @@ async fn acquire_lock(dest_dir: &Path) -> Result<LockGuard> {
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            Err(e) => {
+            Err(fs4::TryLockError::Error(e)) => {
                 return Err(Error::io(format!(
                     "locking cache lock {}: {e}",
                     lock_path.display()
@@ -202,6 +202,25 @@ pub async fn ensure_cached(client: &GithubClient, mut req: EnsureRequest<'_>) ->
                         ap.display()
                     )));
                 }
+            }
+        }
+        // Plain (non-archive) files have no `.artifact/` copy to re-hash
+        // above: verify the cached file itself, fail closed when it is
+        // missing or corrupt instead of trusting a non-empty directory.
+        if let (Some((expected, _)), None) = (&effective, &archive_path) {
+            let plain = dest_dir.join(&req.artifact.asset);
+            if !plain.is_file() {
+                return Err(Error::verification(format!(
+                    "cached file {} is missing (expected sha256 {expected})",
+                    plain.display()
+                )));
+            }
+            let actual = sha256_file_async(&plain).await?;
+            if !actual.eq_ignore_ascii_case(expected) {
+                return Err(Error::verification(format!(
+                    "cached file {} sha256 mismatch: expected {expected}, got {actual}",
+                    plain.display()
+                )));
             }
         }
         let mut artifact = req.artifact.clone();
@@ -331,6 +350,33 @@ pub async fn ensure_cached(client: &GithubClient, mut req: EnsureRequest<'_>) ->
             sha256: Some(sha256),
             checksum_source: Some(source),
         });
+    }
+    // Windows cannot rename a directory onto an existing (even empty)
+    // directory, and callers may have pre-created the leaf. Under the
+    // advisory lock, drop a leftover empty destination dir first; any
+    // other pre-existing path at dest is a hard error, never clobbered.
+    match tokio::fs::symlink_metadata(&dest_dir).await {
+        Ok(md) if md.is_dir() => {
+            tokio::fs::remove_dir(&dest_dir).await.map_err(|e| {
+                Error::io(format!(
+                    "removing empty cache dest {} before install: {e}",
+                    dest_dir.display()
+                ))
+            })?;
+        }
+        Ok(_) => {
+            return Err(Error::io(format!(
+                "cache destination {} exists and is not an empty directory; refusing to clobber",
+                dest_dir.display()
+            )));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(Error::io(format!(
+                "inspecting cache destination {}: {e}",
+                dest_dir.display()
+            )));
+        }
     }
     tokio::fs::rename(&tree, &dest_dir).await.map_err(|e| {
         Error::io(format!(

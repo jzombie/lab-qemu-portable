@@ -29,13 +29,17 @@ reqwest = { version = "0.13.5", features = ["rustls", "stream", "json"] }
 reqwest-drive = "0.13.5-alpha.2"
 reqwest-middleware = "0.5"
 cache-manager = { version = "0.6.0", features = ["os-cache-dir"] }
-tar = "0.4"
+# Floor excludes tar <= 0.4.44 (RUSTSEC-2026-0067 / CVE-2026-33056:
+# symlink-followed chmod during unpack) so downstream resolvers can
+# never select a vulnerable tar from this crate's requirement alone.
+tar = ">=0.4.46, <0.5"
 flate2 = "1"
 # Pure-Rust XZ decoder (no liblzma C dependency, so .tar.xz works on
 # Windows hosts without MSYS2).
 lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
-fs2 = "0.4"
+# fs4: maintained fs2 successor (flock/LockFileEx, no winapi 0.3).
+fs4 = "1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
