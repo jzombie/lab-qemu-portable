@@ -12,45 +12,23 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
-# Library only by design: frontends (e.g. lab-qemu-resolver) build CLIs on
-# top of this API. There is intentionally no [[bin]] here.
-
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-sha2 = "0.11"
-# Async HTTP stack (same latest majors as windows-headless):
-# reqwest + reqwest-drive middleware (SIMD single-file response cache,
-# throttling, backoff) for GitHub API + sidecar reads, and CacheBypass
-# streaming for large asset downloads. cache-manager owns cache-root
-# discovery/groups underneath both.
-tokio = { version = "1", features = ["rt", "fs", "io-util", "time"] }
-reqwest = { version = "0.13.5", features = ["rustls", "stream", "json"] }
-reqwest-drive = "0.13.5-alpha.3"
-# Direct dependency (same requirement reqwest-drive uses) so this crate
-# can open the store itself and match on simd-r-drive's typed
-# `DataStoreError::Locked` instead of letting DriveCache::new panic on
-# contention (see client::GithubClient::with_cache_file). Bump this in
-# lockstep with reqwest-drive's own simd-r-drive pin: the two alpha
-# requirements must never resolve to different simd-r-drive versions,
-# or the Arc<DataStore> passed across the boundary won't type-match.
-simd-r-drive = "0.18.0-alpha"
-reqwest-middleware = "0.5"
-cache-manager = { version = "0.6.0", features = ["os-cache-dir"] }
-# Floor excludes tar <= 0.4.44 (RUSTSEC-2026-0067 / CVE-2026-33056:
-# symlink-followed chmod during unpack) so downstream resolvers can
-# never select a vulnerable tar from this crate's requirement alone.
-tar = ">=0.4.46, <0.5"
-flate2 = "1"
-# Pure-Rust XZ decoder (no liblzma C dependency, so .tar.xz works on
-# Windows hosts without MSYS2).
-lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
-# fs4: maintained fs2 successor (flock/LockFileEx, no winapi 0.3).
-fs4 = "1"
+sha2.workspace = true
+tokio = { workspace = true, features = ["rt", "fs", "io-util", "time"] }
+reqwest.workspace = true
+reqwest-drive.workspace = true
+simd-r-drive.workspace = true
+reqwest-middleware.workspace = true
+cache-manager.workspace = true
+tar.workspace = true
+flate2.workspace = true
+lzma-rust2.workspace = true
+zip.workspace = true
+fs4.workspace = true
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-tempfile = "3"
-# Lock-release assertions in integration tests (same pin as the main dep).
-simd-r-drive = "0.18.0-alpha"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tempfile.workspace = true
+simd-r-drive.workspace = true

@@ -16,20 +16,14 @@ rust-version.workspace = true
 name = "lab_qemu_resolver"
 path = "src/lib.rs"
 
-# The CLI binary is the profile crate's binary (src/bin/lab-qemu-resolver.rs);
-# the generic core stays library-only.
-# NOTE: github-release-resolver is depended on by crates.io version only
-# (no path dependency) so this crate publishes cleanly; the workspace root
-# [patch.crates-io] entry resolves the local sibling during development.
-
 [dependencies]
-github-release-resolver = "0.1.0"
-cache-manager = { version = "0.6.0", features = ["os-cache-dir"] }
-tempfile = "3"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs", "io-util", "time"] }
+github-release-resolver.workspace = true
+cache-manager.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "fs", "io-util", "time"] }
 serde.workspace = true
 serde_json.workspace = true
-clap = { version = "4", features = ["derive"] }
+clap.workspace = true
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
