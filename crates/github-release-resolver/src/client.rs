@@ -47,6 +47,7 @@ use crate::model::{
 };
 use reqwest_drive::{CacheBypass, CachePolicy, DriveCache, DriveThrottleBackoff, ThrottlePolicy};
 use reqwest_middleware::ClientWithMiddleware;
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::sync::Arc;
@@ -376,6 +377,74 @@ impl GithubClient {
         Ok(out)
     }
 
+    /// Resolve a tag to the commit it ultimately points at, via the
+    /// Git Database API (`git/ref/tags/<tag>`, following `git/tags/<sha>`
+    /// while the object type is `tag`). Lightweight tags cost one GET,
+    /// annotated tags one per dereference hop (capped, see
+    /// `MAX_TAG_DEREFS`). Works for tags with no release attached.
+    ///
+    /// This is deliberately *not* the release body's `target_commitish`:
+    /// that field records what a release was aimed at and is a branch
+    /// name (`"main"`) for releases created with `--target`, not the
+    /// tagged commit. Callers pinning a GitHub Action by commit SHA
+    /// (immutable, unlike the movable tag) need this resolved value.
+    /// Responses ride the reqwest-drive cache like release lists.
+    pub async fn resolve_tag_commit(&self, repo: &Repo, tag: &str) -> Result<String> {
+        if tag.is_empty() {
+            return Err(Error::resolution("tag is empty"));
+        }
+        let mut url = format!(
+            "{}/repos/{}/{}/git/ref/tags/{}",
+            self.base_url,
+            repo.owner,
+            repo.name,
+            encode_tag_path(tag)
+        );
+        for _ in 0..=MAX_TAG_DEREFS {
+            let object = self.get_git_object(&url).await?;
+            validate_object_sha(&object.sha, &url)?;
+            match object.object_type.as_str() {
+                "commit" => return Ok(object.sha),
+                "tag" => {
+                    url = format!(
+                        "{}/repos/{}/{}/git/tags/{}",
+                        self.base_url, repo.owner, repo.name, object.sha
+                    );
+                }
+                other => {
+                    return Err(Error::resolution(format!(
+                        "tag {tag:?} in {repo} points at a {other:?} object ({url}), not a commit or tag"
+                    )));
+                }
+            }
+        }
+        Err(Error::resolution(format!(
+            "tag {tag:?} in {repo} exceeded {MAX_TAG_DEREFS} annotated-tag dereferences (cyclic tag chain?)"
+        )))
+    }
+
+    /// GET one Git Database object response (`git/ref/...` or
+    /// `git/tags/...`; both carry the target under `.object`).
+    async fn get_git_object(&self, url: &str) -> Result<GitObject> {
+        let resp = self
+            .api_request(url)
+            .send()
+            .await
+            .map_err(|e| Error::download(format!("GET {url}: {e}")))?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(api_status_error(url, status));
+        }
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| Error::download(format!("reading {url}: {e}")))?;
+        let parsed: GitObjectResponse = serde_json::from_str(&text).map_err(|e| {
+            Error::resolution(format!("parsing git object response for {url}: {e}"))
+        })?;
+        Ok(parsed.object)
+    }
+
     /// Download a small text resource (checksum sidecars, SHA256SUMS)
     /// through the cached client.
     pub async fn download_text(&self, url: &str) -> Result<String> {
@@ -551,6 +620,59 @@ impl GithubClient {
     }
 }
 
+/// Cap on annotated-tag dereference hops in
+/// [`GithubClient::resolve_tag_commit`]: real chains are one hop; the
+/// cap turns a cyclic/malformed server response into a resolution
+/// error instead of an infinite loop.
+const MAX_TAG_DEREFS: usize = 10;
+
+#[derive(Debug, Deserialize)]
+struct GitObjectResponse {
+    object: GitObject,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitObject {
+    sha: String,
+    #[serde(rename = "type")]
+    object_type: String,
+}
+
+/// Object SHAs are 40-hex (SHA-1 repos) or 64-hex (SHA-256 repos);
+/// anything else is a malformed (or hostile) response we must not
+/// feed back into a follow-up URL.
+fn validate_object_sha(sha: &str, url: &str) -> Result<()> {
+    let ok = (sha.len() == 40 || sha.len() == 64) && sha.bytes().all(|b| b.is_ascii_hexdigit());
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::resolution(format!(
+            "malformed object SHA {sha:?} in git response for {url}"
+        )))
+    }
+}
+
+/// Percent-encode a tag for the `git/ref/tags/<tag>` path: `/` stays a
+/// separator (tags like `rel/v1` are nested refs), every other byte
+/// outside the RFC 3986 unreserved set is `%XX`-escaped per UTF-8 byte.
+fn encode_tag_path(tag: &str) -> String {
+    tag.split('/')
+        .map(|segment| {
+            segment
+                .bytes()
+                .map(|b| {
+                    if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                        (b as char).to_string()
+                    } else {
+                        format!("%{b:02X}")
+                    }
+                })
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 fn api_status_error(url: &str, status: reqwest::StatusCode) -> Error {
     // windows-headless convention: a 403 here is almost always the shared-IP
     // unauthenticated rate limit, not a missing repo.
@@ -573,4 +695,57 @@ fn api_status_error(url: &str, status: reqwest::StatusCode) -> Error {
 /// asset into an artifact whose checksum may still need filling.
 pub fn artifact_for(release: &Release, repo: &Repo, selector: &AssetSelector) -> Result<Artifact> {
     artifact_from(repo, release, select_asset(release, selector)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::ErrorKind;
+
+    #[test]
+    fn encode_tag_path_keeps_unreserved_and_slashes() {
+        assert_eq!(encode_tag_path("v0.58.0-alpha"), "v0.58.0-alpha");
+        assert_eq!(encode_tag_path("rel/v1"), "rel/v1");
+        assert_eq!(encode_tag_path("qemu-v11.1.4-77"), "qemu-v11.1.4-77");
+    }
+
+    #[test]
+    fn encode_tag_path_escapes_reserved_and_utf8_bytes() {
+        assert_eq!(encode_tag_path("v1+build x"), "v1%2Bbuild%20x");
+        assert_eq!(encode_tag_path("v1?y#z"), "v1%3Fy%23z");
+        // U+00E9 (é) is two UTF-8 bytes, escaped byte-by-byte.
+        assert_eq!(encode_tag_path("caf\u{e9}"), "caf%C3%A9");
+    }
+
+    #[test]
+    fn validate_object_sha_accepts_sha1_and_sha256_hex() {
+        let url = "http://fixture/x";
+        assert!(validate_object_sha(&"a".repeat(40), url).is_ok());
+        assert!(validate_object_sha(&"0123456789abcdef".repeat(4), url).is_ok());
+        assert_eq!(
+            validate_object_sha("not-a-sha", url).unwrap_err().kind(),
+            ErrorKind::Resolution
+        );
+        assert!(validate_object_sha(&"g".repeat(40), url).is_err());
+        assert!(validate_object_sha(&"a".repeat(39), url).is_err());
+        assert!(validate_object_sha("../evil", url).is_err());
+    }
+
+    #[test]
+    fn git_object_response_parses_ref_and_tag_shapes() {
+        // git/ref/tags/<tag> shape (lightweight: type=commit directly).
+        let parsed: GitObjectResponse = serde_json::from_str(
+            r#"{"ref":"refs/tags/v1","object":{"sha":"abc","type":"commit","url":"http://x"}}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.object.sha, "abc");
+        assert_eq!(parsed.object.object_type, "commit");
+        // git/tags/<sha> shape (annotated tag object pointing onward).
+        let parsed: GitObjectResponse = serde_json::from_str(
+            r#"{"sha":"abc","tag":"v1","object":{"sha":"def","type":"tag","url":"http://x"}}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.object.sha, "def");
+        assert_eq!(parsed.object.object_type, "tag");
+    }
 }

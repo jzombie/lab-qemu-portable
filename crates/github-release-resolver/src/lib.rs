@@ -1,7 +1,10 @@
 //! `github-release-resolver` — a lockfile-first GitHub Release resolver.
 //!
 //! Given an `owner/repo`, a ref (exact tag / `latest` / latest-by-tag-prefix)
-//! and an asset selector, resolve a typed [`Artifact`], then fetch it with
+//! and an asset selector, resolve a typed [`Artifact`]. Tags can also be
+//! resolved straight to their commit SHA ([`GithubClient::resolve_tag_commit`],
+//! dereferencing annotated tags) for pinning by immutable commit instead of
+//! movable tag. Then fetch the artifact with
 //! streaming download, SHA-256 verification, an atomic verified cache, and
 //! safe extraction. No knowledge of any particular project's releases.
 //!

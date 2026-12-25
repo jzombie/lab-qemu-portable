@@ -24,6 +24,12 @@ struct Fixture {
     base: String,
     asset_hits: Arc<AtomicUsize>,
     list_hits: Arc<AtomicUsize>,
+    /// Commit behind the lightweight fixture tag `v-light`.
+    light_sha: String,
+    /// Tag object of the annotated fixture tag `v-annot` (not a commit).
+    annot_tag_sha: String,
+    /// Commit `v-annot` ultimately dereferences to.
+    annot_commit_sha: String,
 }
 
 fn start_server() -> Fixture {
@@ -34,16 +40,67 @@ fn start_server() -> Fixture {
     let list_hits = Arc::new(AtomicUsize::new(0));
     let (ah, lh) = (asset_hits.clone(), list_hits.clone());
     let base_for_thread = base.clone();
+    // Git-object fixture SHAs (40-hex each): `v-light` points straight
+    // at `light_sha`; `v-annot` points at the tag object `annot_tag_sha`,
+    // which points at `annot_commit_sha`; `v-loop` is a cyclic tag chain.
+    let light_sha = "c".repeat(40);
+    let annot_tag_sha = "d".repeat(40);
+    let annot_commit_sha = "e".repeat(40);
+    let loop_tag_sha = "f".repeat(40);
+    let (light_c, annot_tag_c, annot_commit_c, loop_c) = (
+        light_sha.clone(),
+        annot_tag_sha.clone(),
+        annot_commit_sha.clone(),
+        loop_tag_sha.clone(),
+    );
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { break };
             let (ah, lh, base) = (ah.clone(), lh.clone(), base_for_thread.clone());
+            let (light_c, annot_tag_c, annot_commit_c, loop_c) = (
+                light_c.clone(),
+                annot_tag_c.clone(),
+                annot_commit_c.clone(),
+                loop_c.clone(),
+            );
             std::thread::spawn(move || {
                 let mut buf = [0u8; 8192];
                 let n = stream.read(&mut buf).unwrap_or(0);
                 let req = String::from_utf8_lossy(&buf[..n]);
                 let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
-                let (status, ctype, body): (&str, &str, Vec<u8>) = if path.starts_with("/repos/") {
+                let git_ref = "/repos/o/r/git/ref/tags/";
+                let (status, ctype, body): (&str, &str, Vec<u8>) = if path
+                    == format!("{git_ref}v-light")
+                    || path == format!("{git_ref}rel/v1")
+                {
+                    // Lightweight tags (and a nested-slash tag): the ref
+                    // object is the commit itself.
+                    let json = format!(
+                        r#"{{"ref":"refs/tags/x","object":{{"sha":"{light_c}","type":"commit","url":"{base}/git/commits/{light_c}"}}}}"#
+                    );
+                    ("200 OK", "application/json", json.into_bytes())
+                } else if path == format!("{git_ref}v-annot") {
+                    // Annotated tag: the ref object is a tag object; the
+                    // client must follow git/tags/<sha> to the commit.
+                    let json = format!(
+                        r#"{{"ref":"refs/tags/v-annot","object":{{"sha":"{annot_tag_c}","type":"tag","url":"{base}/git/tags/{annot_tag_c}"}}}}"#
+                    );
+                    ("200 OK", "application/json", json.into_bytes())
+                } else if path == format!("/repos/o/r/git/tags/{annot_tag_c}") {
+                    let json = format!(
+                        r#"{{"sha":"{annot_tag_c}","tag":"v-annot","object":{{"sha":"{annot_commit_c}","type":"commit","url":"{base}/git/commits/{annot_commit_c}"}}}}"#
+                    );
+                    ("200 OK", "application/json", json.into_bytes())
+                } else if path == format!("{git_ref}v-loop")
+                    || path == format!("/repos/o/r/git/tags/{loop_c}")
+                {
+                    // Cyclic annotated chain: dereferencing must hit the
+                    // client's hop cap and fail, never loop forever.
+                    let json = format!(
+                        r#"{{"object":{{"sha":"{loop_c}","type":"tag","url":"{base}/git/tags/{loop_c}"}}}}"#
+                    );
+                    ("200 OK", "application/json", json.into_bytes())
+                } else if path.starts_with("/repos/") {
                     lh.fetch_add(1, Ordering::Relaxed);
                     let tgz_hash = sha256_hex(TGZ);
                     let plain_hash = sha256_hex(PLAIN);
@@ -85,6 +142,9 @@ fn start_server() -> Fixture {
         base,
         asset_hits,
         list_hits,
+        light_sha,
+        annot_tag_sha,
+        annot_commit_sha,
     }
 }
 
@@ -463,6 +523,43 @@ async fn checksum_mismatch_fails_closed_without_installing() {
                 e.path()
             );
         }
+    }
+    // TempDir drop removes the tree.
+}
+
+/// Tag → commit resolution: lightweight tags resolve in one hop,
+/// annotated tags are dereferenced (`object.type == "tag"` → follow
+/// `git/tags/<sha>`), nested-slash tags keep their separator, and
+/// missing/cyclic/empty tags fail as resolution errors (never a
+/// hang, never an unrelated object's SHA).
+#[tokio::test(flavor = "multi_thread")]
+async fn resolve_tag_commit_lightweight_annotated_and_errors() {
+    let fx = start_server();
+    let dir = tempdir();
+    let dir = dir.path();
+    let client =
+        GithubClient::with_cache_file(None, &fx.base, &dir.join("reqwest-drive.bin")).unwrap();
+    let repo = Repo::parse("o/r").unwrap();
+
+    assert_eq!(
+        client.resolve_tag_commit(&repo, "v-light").await.unwrap(),
+        fx.light_sha
+    );
+    let annotated = client.resolve_tag_commit(&repo, "v-annot").await.unwrap();
+    assert_eq!(annotated, fx.annot_commit_sha);
+    assert_ne!(
+        annotated, fx.annot_tag_sha,
+        "annotated tag must dereference to the commit, not the tag object"
+    );
+    assert_eq!(
+        client.resolve_tag_commit(&repo, "rel/v1").await.unwrap(),
+        fx.light_sha,
+        "nested-slash tags resolve through the same ref path"
+    );
+
+    for bad in ["v-missing", "v-loop", ""] {
+        let err = client.resolve_tag_commit(&repo, bad).await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Resolution, "tag {bad:?}: {err}");
     }
     // TempDir drop removes the tree.
 }
