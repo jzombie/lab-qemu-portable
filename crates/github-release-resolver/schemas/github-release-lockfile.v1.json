@@ -1,0 +1,65 @@
+{
+  "id": "github-release-lockfile",
+  "version": "1",
+  "description": "github-release lockfile wire shape (data version column must be 1).",
+  "order_significant": false,
+  "columns": [
+    {
+      "name": "version",
+      "logical_type": "uint32",
+      "nullable": false,
+      "description": "Lockfile format version."
+    },
+    {
+      "name": "entries",
+      "logical_type": {
+        "map": {
+          "value": {
+            "table": {
+              "fields": [
+                {
+                  "name": "repo",
+                  "logical_type": "utf8",
+                  "nullable": false,
+                  "description": "owner/repo."
+                },
+                {
+                  "name": "tag",
+                  "logical_type": "utf8",
+                  "nullable": false,
+                  "description": "Release tag."
+                },
+                {
+                  "name": "asset",
+                  "logical_type": "utf8",
+                  "nullable": false,
+                  "description": "Asset file name."
+                },
+                {
+                  "name": "url",
+                  "logical_type": "utf8",
+                  "nullable": false,
+                  "description": "Download URL."
+                },
+                {
+                  "name": "size",
+                  "logical_type": "uint64",
+                  "nullable": false,
+                  "description": "Asset size in bytes."
+                },
+                {
+                  "name": "sha256",
+                  "logical_type": "utf8",
+                  "nullable": false,
+                  "description": "Asset SHA-256 digest."
+                }
+              ]
+            }
+          }
+        }
+      },
+      "nullable": false,
+      "description": "Exact pins, keyed owner/repo@tag/asset."
+    }
+  ]
+}

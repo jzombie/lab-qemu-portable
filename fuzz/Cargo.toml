@@ -25,6 +25,7 @@ lab-qemu-resolver = { path = "../crates/lab-qemu-resolver" }
 # only (pre-publish); patch to the local sibling like the root workspace does.
 [patch.crates-io]
 github-release-resolver = { path = "../crates/github-release-resolver" }
+schema-seal = { path = "../../schema-seal" }
 
 [[bin]]
 name = "extract_archive"

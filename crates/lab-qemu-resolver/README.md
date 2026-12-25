@@ -57,7 +57,7 @@ lab-qemu lock --update    # optionally pin your own versions (tier 2)
 | `resolve [COMPONENT]` | Resolve to a concrete artifact; no download |
 | `lock [--update]` | Print the effective lock, or (`--update`) write your own pins |
 | `gh resolve <owner/repo@ref>` | Generic passthrough resolve (`--asset <pattern>`) |
-| `gh fetch <owner/repo@ref> [ASSET]` | Fetch any release asset; auto-records into an existing lockfile's `github` section |
+| `gh fetch <owner/repo@ref> [ASSET]` | Fetch any release asset; auto-records as an entry in an existing lockfile |
 
 Components: `qemu`, `wimlib`, `virtio-win` (positional or `--component`).
 

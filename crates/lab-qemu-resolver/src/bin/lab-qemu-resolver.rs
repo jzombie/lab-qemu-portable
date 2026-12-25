@@ -12,10 +12,11 @@ use github_release_resolver::{
     ensure_cached, AssetSelector, EnsureRequest, Error, ErrorKind, GithubClient,
 };
 use lab_qemu_resolver::{
-    announce_cache, dest_dir, fetch_live, fetch_locked, gh_dest_dir, gh_locked_artifact,
-    gh_resolve, glibc_preflight, locate_in_dest, locate_paths, parse_gh_spec, resolve_cache_root,
-    resolve_live, update_lock, verify_cached_artifact_at, verify_locked, Component, GithubEntry,
-    HostTarget, LocatedPaths, Lockfile, VerifyCheck, VerifyReport, LOCKFILE_NAME,
+    announce_cache, asset_pattern, component_tag, dest_dir, fetch_live, fetch_locked, gh_dest_dir,
+    gh_locked_artifact, gh_resolve, glibc_preflight, locate_in_dest, locate_paths, locked_entry,
+    parse_gh_spec, resolve_cache_root, resolve_live, update_lock, verify_cached_artifact_at,
+    verify_locked, Component, HostTarget, LocatedPaths, LockEntry, Lockfile, VerifyCheck,
+    VerifyReport, LOCKFILE_NAME, RELEASE_REPO,
 };
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -39,7 +40,7 @@ struct Cli {
     /// `windows-x86_64` (default: current host).
     #[arg(long, global = true, value_name = "OS-ARCH", hide_short_help = true)]
     target: Option<String>,
-    /// Lockfile path (default: <cache>/lab-qemu.lock.json, embedded
+    /// Lockfile path (default: `<cache>/lab-qemu.lock.json`, embedded
     /// tested pins until `lock --update` writes one; $LAB_QEMU_LOCKFILE
     /// also respected).
     #[arg(long, global = true, value_name = "PATH", hide_short_help = true)]
@@ -121,14 +122,14 @@ enum Command {
 
 #[derive(Subcommand, Debug)]
 enum GhCommand {
-    /// Resolve owner/repo@<ref> with an asset pattern.
+    /// Resolve `owner/repo@<ref>` with an asset pattern.
     Resolve {
         /// e.g. PowerShell/Win32-OpenSSH@10.0.0.0p2-Preview
         spec: String,
         #[arg(long, value_name = "PATTERN")]
         asset: Option<String>,
     },
-    /// Fetch owner/repo@<ref> asset into gh/<owner>/<repo>/<tag>/<asset>/.
+    /// Fetch `owner/repo@<ref>` asset into `gh/<owner>/<repo>/<tag>/<asset>/`.
     Fetch {
         spec: String,
         /// Asset name/pattern (alternative to --asset).
@@ -269,82 +270,86 @@ fn format_progress(done: u64, total: u64, elapsed_secs: f64) -> String {
 /// write nothing to the working directory.
 const EMBEDDED_LAB_QEMU_LOCKFILE: &str = r##"{
   "version": 1,
-  "repo": "jzombie/lab-qemu-portable",
-  "components": {
-    "qemu": {
-      "tag": "qemu-v11.1.4-77",
-      "targets": {
-        "linux-aarch64": {
-          "file": "qemu-portable-linux-aarch64-11.1.4.tar.xz",
-          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/qemu-v11.1.4-77/qemu-portable-linux-aarch64-11.1.4.tar.xz",
-          "size": 71868424,
-          "sha256": "5bf617e40e22a88c7df8dc61d16d932f7c319643a674e05b48bc57f56bc0cb32"
-        },
-        "linux-x86_64": {
-          "file": "qemu-portable-linux-x86_64-11.1.4.tar.xz",
-          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/qemu-v11.1.4-77/qemu-portable-linux-x86_64-11.1.4.tar.xz",
-          "size": 66195832,
-          "sha256": "e06856bdb5f8081b00527e7a9a347eb2f0a0526b0b924cd62e69930df5b6228c"
-        },
-        "macos-arm64": {
-          "file": "qemu-portable-macos-arm64-11.1.4.tar.gz",
-          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/qemu-v11.1.4-77/qemu-portable-macos-arm64-11.1.4.tar.gz",
-          "size": 35443989,
-          "sha256": "08f981297451fcb5a588522dcf02697a798b2fb0bce565a30ebff292d6e1d66a"
-        },
-        "windows-aarch64": {
-          "file": "qemu-portable-win-arm64-CLANGARM64-11.1.4.zip",
-          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/qemu-v11.1.4-77/qemu-portable-win-arm64-CLANGARM64-11.1.4.zip",
-          "size": 221321454,
-          "sha256": "be4e09e0933948c68e116bd26cf9784bbe6eb13ac2898f8e54b72dd87b402b10"
-        },
-        "windows-x86_64": {
-          "file": "qemu-portable-win-x64-UCRT64-11.1.4.zip",
-          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/qemu-v11.1.4-77/qemu-portable-win-x64-UCRT64-11.1.4.zip",
-          "size": 173874779,
-          "sha256": "302e44b89a951e6d02e9706f5fda226ed9216e8f96eb722752d8d3b916a2af2e"
-        }
-      }
-    },
-    "virtio-win": {
+  "entries": {
+    "jzombie/lab-qemu-portable@drivers-20261221/virtio-win.iso": {
+      "repo": "jzombie/lab-qemu-portable",
       "tag": "drivers-20261221",
-      "targets": {
-        "any": {
-          "file": "virtio-win.iso",
-          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/drivers-20261221/virtio-win.iso",
-          "size": 877373440,
-          "sha256": "303f7ae40dad495d6ae474fdc571df58958a4dbc5c37a522d80f9a203867949d"
-        }
-      }
+      "asset": "virtio-win.iso",
+      "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/drivers-20261221/virtio-win.iso",
+      "size": 877373440,
+      "sha256": "303f7ae40dad495d6ae474fdc571df58958a4dbc5c37a522d80f9a203867949d"
     },
-    "wimlib": {
+    "jzombie/lab-qemu-portable@qemu-v11.1.4-77/qemu-portable-linux-aarch64-11.1.4.tar.xz": {
+      "repo": "jzombie/lab-qemu-portable",
+      "tag": "qemu-v11.1.4-77",
+      "asset": "qemu-portable-linux-aarch64-11.1.4.tar.xz",
+      "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/qemu-v11.1.4-77/qemu-portable-linux-aarch64-11.1.4.tar.xz",
+      "size": 71868424,
+      "sha256": "5bf617e40e22a88c7df8dc61d16d932f7c319643a674e05b48bc57f56bc0cb32"
+    },
+    "jzombie/lab-qemu-portable@qemu-v11.1.4-77/qemu-portable-linux-x86_64-11.1.4.tar.xz": {
+      "repo": "jzombie/lab-qemu-portable",
+      "tag": "qemu-v11.1.4-77",
+      "asset": "qemu-portable-linux-x86_64-11.1.4.tar.xz",
+      "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/qemu-v11.1.4-77/qemu-portable-linux-x86_64-11.1.4.tar.xz",
+      "size": 66195832,
+      "sha256": "e06856bdb5f8081b00527e7a9a347eb2f0a0526b0b924cd62e69930df5b6228c"
+    },
+    "jzombie/lab-qemu-portable@qemu-v11.1.4-77/qemu-portable-macos-arm64-11.1.4.tar.gz": {
+      "repo": "jzombie/lab-qemu-portable",
+      "tag": "qemu-v11.1.4-77",
+      "asset": "qemu-portable-macos-arm64-11.1.4.tar.gz",
+      "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/qemu-v11.1.4-77/qemu-portable-macos-arm64-11.1.4.tar.gz",
+      "size": 35443989,
+      "sha256": "08f981297451fcb5a588522dcf02697a798b2fb0bce565a30ebff292d6e1d66a"
+    },
+    "jzombie/lab-qemu-portable@qemu-v11.1.4-77/qemu-portable-win-arm64-CLANGARM64-11.1.4.zip": {
+      "repo": "jzombie/lab-qemu-portable",
+      "tag": "qemu-v11.1.4-77",
+      "asset": "qemu-portable-win-arm64-CLANGARM64-11.1.4.zip",
+      "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/qemu-v11.1.4-77/qemu-portable-win-arm64-CLANGARM64-11.1.4.zip",
+      "size": 221321454,
+      "sha256": "be4e09e0933948c68e116bd26cf9784bbe6eb13ac2898f8e54b72dd87b402b10"
+    },
+    "jzombie/lab-qemu-portable@qemu-v11.1.4-77/qemu-portable-win-x64-UCRT64-11.1.4.zip": {
+      "repo": "jzombie/lab-qemu-portable",
+      "tag": "qemu-v11.1.4-77",
+      "asset": "qemu-portable-win-x64-UCRT64-11.1.4.zip",
+      "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/qemu-v11.1.4-77/qemu-portable-win-x64-UCRT64-11.1.4.zip",
+      "size": 173874779,
+      "sha256": "302e44b89a951e6d02e9706f5fda226ed9216e8f96eb722752d8d3b916a2af2e"
+    },
+    "jzombie/lab-qemu-portable@wimlib-v1.14.5-62/wimlib-portable-linux-aarch64-1.14.5.tar.xz": {
+      "repo": "jzombie/lab-qemu-portable",
       "tag": "wimlib-v1.14.5-62",
-      "targets": {
-        "linux-aarch64": {
-          "file": "wimlib-portable-linux-aarch64-1.14.5.tar.xz",
-          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/wimlib-v1.14.5-62/wimlib-portable-linux-aarch64-1.14.5.tar.xz",
-          "size": 1246960,
-          "sha256": "49faa8407e659d3fde0468cdcc8e6e6dfeafed4c200a27b0f00b8a758f292d74"
-        },
-        "linux-x86_64": {
-          "file": "wimlib-portable-linux-x86_64-1.14.5.tar.xz",
-          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/wimlib-v1.14.5-62/wimlib-portable-linux-x86_64-1.14.5.tar.xz",
-          "size": 1365644,
-          "sha256": "53de554989750efcdb8bbe8589a12aa760ab50fa8f20319aaa67d814d7d946de"
-        },
-        "macos-arm64": {
-          "file": "wimlib-portable-macos-arm64-1.14.5.tar.gz",
-          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/wimlib-v1.14.5-62/wimlib-portable-macos-arm64-1.14.5.tar.gz",
-          "size": 1736529,
-          "sha256": "d71647745e1e28d25f587e302d2ab928e5de239cd09d1d1dc06bfc3d355df38e"
-        },
-        "windows-x86_64": {
-          "file": "wimlib-portable-win-x64-UCRT64-1.14.5.zip",
-          "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/wimlib-v1.14.5-62/wimlib-portable-win-x64-UCRT64-1.14.5.zip",
-          "size": 3182432,
-          "sha256": "941e84eddf2adbba67113107a38bdcb55f58aab58b731b34b4f74cf411ad62b1"
-        }
-      }
+      "asset": "wimlib-portable-linux-aarch64-1.14.5.tar.xz",
+      "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/wimlib-v1.14.5-62/wimlib-portable-linux-aarch64-1.14.5.tar.xz",
+      "size": 1246960,
+      "sha256": "49faa8407e659d3fde0468cdcc8e6e6dfeafed4c200a27b0f00b8a758f292d74"
+    },
+    "jzombie/lab-qemu-portable@wimlib-v1.14.5-62/wimlib-portable-linux-x86_64-1.14.5.tar.xz": {
+      "repo": "jzombie/lab-qemu-portable",
+      "tag": "wimlib-v1.14.5-62",
+      "asset": "wimlib-portable-linux-x86_64-1.14.5.tar.xz",
+      "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/wimlib-v1.14.5-62/wimlib-portable-linux-x86_64-1.14.5.tar.xz",
+      "size": 1365644,
+      "sha256": "53de554989750efcdb8bbe8589a12aa760ab50fa8f20319aaa67d814d7d946de"
+    },
+    "jzombie/lab-qemu-portable@wimlib-v1.14.5-62/wimlib-portable-macos-arm64-1.14.5.tar.gz": {
+      "repo": "jzombie/lab-qemu-portable",
+      "tag": "wimlib-v1.14.5-62",
+      "asset": "wimlib-portable-macos-arm64-1.14.5.tar.gz",
+      "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/wimlib-v1.14.5-62/wimlib-portable-macos-arm64-1.14.5.tar.gz",
+      "size": 1736529,
+      "sha256": "d71647745e1e28d25f587e302d2ab928e5de239cd09d1d1dc06bfc3d355df38e"
+    },
+    "jzombie/lab-qemu-portable@wimlib-v1.14.5-62/wimlib-portable-win-x64-UCRT64-1.14.5.zip": {
+      "repo": "jzombie/lab-qemu-portable",
+      "tag": "wimlib-v1.14.5-62",
+      "asset": "wimlib-portable-win-x64-UCRT64-1.14.5.zip",
+      "url": "https://github.com/jzombie/lab-qemu-portable/releases/download/wimlib-v1.14.5-62/wimlib-portable-win-x64-UCRT64-1.14.5.zip",
+      "size": 3182432,
+      "sha256": "941e84eddf2adbba67113107a38bdcb55f58aab58b731b34b4f74cf411ad62b1"
     }
   }
 }"##;
@@ -618,11 +623,10 @@ async fn cmd_resolve(ctx: &Ctx, component: Option<Component>, pin: Option<String
                 Ok(())
             } else if ctx.locked_effective(false) {
                 let lock = ctx.load_lock_offline()?;
-                let locked = lock.artifact(comp, ctx.target)?;
-                let tag = lock.tag(comp)?.to_string();
+                let locked = locked_entry(&lock, comp, ctx.target)?;
                 let v = serde_json::json!({
-                    "component": comp.as_str(), "repo": lock.repo, "tag": tag,
-                    "target": ctx.target.as_str(), "file": locked.file, "asset": locked.file,
+                    "component": comp.as_str(), "repo": locked.repo, "tag": locked.tag,
+                    "target": ctx.target.as_str(), "file": locked.asset, "asset": locked.asset,
                     "url": locked.url, "size": locked.size, "sha256": locked.sha256,
                     "checksum_source": "lock",
                 });
@@ -652,11 +656,10 @@ async fn cmd_resolve(ctx: &Ctx, component: Option<Component>, pin: Option<String
             let lock = ctx.load_lock_offline()?;
             let mut artifacts = Vec::new();
             for comp in Component::all() {
-                let locked = lock.artifact(comp, ctx.target)?;
-                let tag = lock.tag(comp)?.to_string();
+                let locked = locked_entry(&lock, comp, ctx.target)?;
                 artifacts.push(serde_json::json!({
-                    "component": comp.as_str(), "repo": lock.repo, "tag": tag,
-                    "target": ctx.target.as_str(), "file": locked.file, "asset": locked.file,
+                    "component": comp.as_str(), "repo": locked.repo, "tag": locked.tag,
+                    "target": ctx.target.as_str(), "file": locked.asset, "asset": locked.asset,
                     "url": locked.url, "size": locked.size, "sha256": locked.sha256,
                     "checksum_source": "lock",
                 }));
@@ -948,8 +951,8 @@ async fn cmd_lock(
             Component::all().iter().map(|c| (*c, None)).collect()
         }
     };
-    // Seed from the effective lock so unmentioned components and the
-    // github section carry over. A not-yet-existing write target
+    // Seed from the effective lock so unmentioned components and
+    // sideload entries carry over. A not-yet-existing write target
     // (e.g. a fresh `--lockfile <path>` being bootstrapped) must not
     // fail the strict explicit-load: seed from the embedded pins for
     // a partial update, or from nothing when every component is
@@ -974,8 +977,8 @@ async fn cmd_lock(
         );
     } else {
         for (comp, _) in &updates {
-            if let Some(c) = lock.components.get(comp.as_str()) {
-                println!("updated {} -> {}", comp.as_str(), c.tag);
+            if let Ok(tag) = component_tag(&lock, *comp) {
+                println!("updated {} -> {}", comp.as_str(), tag);
             }
         }
         eprintln!("wrote {}", ctx.lockfile_path(&root).display());
@@ -1148,7 +1151,7 @@ async fn cmd_gh(ctx: &Ctx, cmd: GhCommand) -> FResult<()> {
             } else {
                 dest.join(&artifact.asset)
             };
-            // Record into an existing lockfile's `github` section
+            // Record into an existing lockfile's entries
             // (automatic on unlocked fetch; errors propagate — a failed
             // record must never be silently swallowed). No cross-process
             // lock: Lockfile::save is atomic (tempfile + rename), and
@@ -1157,7 +1160,10 @@ async fn cmd_gh(ctx: &Ctx, cmd: GhCommand) -> FResult<()> {
             if !was_locked && ctx.lockfile_file_exists(&root) {
                 if let Some(sha) = &fetched.sha256 {
                     let mut lock = ctx.load_lock(&root)?;
-                    lock.record_github(GithubEntry {
+                    if let Some(conflict) = gh_record_conflict(&lock, &artifact) {
+                        return Err(Error::resolution(conflict).into());
+                    }
+                    lock.put(LockEntry {
                         repo: artifact.repo.clone(),
                         tag: artifact.tag.clone(),
                         asset: artifact.asset.clone(),
@@ -1208,6 +1214,70 @@ async fn gh_resolve_with_ref(
     Ok(resolved.artifact)
 }
 
+/// Collision rule for auto-recording a `gh fetch` into the shared
+/// lockfile entries: an artifact from this repo whose tag is in a
+/// profile stream and whose asset matches that component's selector
+/// would enter the profile's namespace. Recording it at a tag other
+/// than the component's pinned tag would split the stream across two
+/// tags and break every locked profile command, so refuse and point
+/// at `lock --update`. Same-tag completions and non-stream assets
+/// record freely.
+fn gh_record_conflict(
+    lock: &Lockfile,
+    artifact: &github_release_resolver::Artifact,
+) -> Option<String> {
+    if artifact.repo != RELEASE_REPO {
+        return None;
+    }
+    for component in Component::all() {
+        if !artifact.tag.starts_with(component.stream_prefix()) {
+            continue;
+        }
+        let targets: Vec<HostTarget> = if component == Component::VirtioWin {
+            vec![HostTarget::LinuxX86_64]
+        } else {
+            component.supported_targets().to_vec()
+        };
+        let matches_component_asset = targets
+            .iter()
+            .filter_map(|t| asset_pattern(component, *t))
+            .any(|p| github_release_resolver::glob_match(p, &artifact.asset));
+        if !matches_component_asset {
+            continue;
+        }
+        return match component_tag(lock, component) {
+            Ok(pinned) if pinned == artifact.tag => None,
+            Ok(pinned) => Some(format!(
+                "refusing to record {}@{} ({}) in the lockfile: it matches the {} stream already pinned at {}; use `lab-qemu lock --update {}` to change profile pins",
+                artifact.repo,
+                artifact.tag,
+                artifact.asset,
+                component.as_str(),
+                pinned,
+                component.as_str()
+            )),
+            Err(_) => {
+                let has_stream_entries = lock.entries.values().any(|e| {
+                    e.repo == RELEASE_REPO && e.tag.starts_with(component.stream_prefix())
+                });
+                if has_stream_entries {
+                    Some(format!(
+                        "refusing to record {}@{} ({}) in the lockfile: the {} stream already has entries at differing tags; use `lab-qemu lock --update {}` to repair profile pins",
+                        artifact.repo,
+                        artifact.tag,
+                        artifact.asset,
+                        component.as_str(),
+                        component.as_str()
+                    ))
+                } else {
+                    None
+                }
+            }
+        };
+    }
+    None
+}
+
 fn gh_locked_from_lock(
     _ctx: &Ctx,
     lock: &Lockfile,
@@ -1222,32 +1292,21 @@ fn gh_locked_from_lock(
             return Ok(a);
         }
     }
-    let matches: Vec<&GithubEntry> = lock
-        .github
+    let matches: Vec<&LockEntry> = lock
+        .entries
         .values()
         .filter(|e| e.repo == repo.full_name() && e.tag == tag && selector.matches(&e.asset))
         .collect();
     match matches.len() {
-        1 => {
-            let e = matches[0];
-            Ok(github_release_resolver::Artifact {
-                repo: e.repo.clone(),
-                tag: e.tag.clone(),
-                asset: e.asset.clone(),
-                url: e.url.clone(),
-                size: e.size,
-                sha256: Some(e.sha256.clone()),
-                checksum_source: Some(github_release_resolver::ChecksumSource::Lock),
-            })
-        }
+        1 => Ok(matches[0].artifact()),
         0 => Err(Error::resolution(format!(
-            "lockfile has no github entry for {}@{tag} matching {:?} (fail closed)",
+            "lockfile has no entry for {}@{tag} matching {:?} (fail closed)",
             repo.full_name(),
             selector.pattern()
         ))
         .into()),
         _ => Err(Error::resolution(format!(
-            "lockfile github entries for {}@{tag} ambiguously match {:?}",
+            "lockfile entries for {}@{tag} ambiguously match {:?}",
             repo.full_name(),
             selector.pattern()
         ))
@@ -1259,6 +1318,58 @@ fn gh_locked_from_lock(
 mod tests {
     use super::*;
 
+    #[test]
+    fn gh_record_conflict_guards_profile_streams() {
+        let mut lock = Lockfile::new();
+        lock.put(LockEntry {
+            repo: RELEASE_REPO.into(),
+            tag: "qemu-v11.1.4-77".into(),
+            asset: "qemu-portable-linux-x86_64-11.1.4.tar.xz".into(),
+            url: "https://example.invalid/x.tar.xz".into(),
+            size: 1,
+            sha256: "a".repeat(64),
+        });
+        let art = |repo: &str, tag: &str, asset: &str| github_release_resolver::Artifact {
+            repo: repo.into(),
+            tag: tag.into(),
+            asset: asset.into(),
+            url: "https://example.invalid/x".into(),
+            size: 1,
+            sha256: None,
+            checksum_source: None,
+        };
+        // Different qemu stream tag: would split the stream — conflict.
+        assert!(gh_record_conflict(
+            &lock,
+            &art(
+                RELEASE_REPO,
+                "qemu-v11.1.5-1",
+                "qemu-portable-linux-x86_64-11.1.5.tar.xz"
+            )
+        )
+        .is_some());
+        // Same pinned tag, another target's asset: records freely.
+        assert!(gh_record_conflict(
+            &lock,
+            &art(
+                RELEASE_REPO,
+                "qemu-v11.1.4-77",
+                "qemu-portable-macos-arm64-11.1.4.tar.gz"
+            )
+        )
+        .is_none());
+        // Other repo: never a profile-stream conflict.
+        assert!(gh_record_conflict(
+            &lock,
+            &art("PowerShell/Win32-OpenSSH", "qemu-v9", "OpenSSH-Win64.zip")
+        )
+        .is_none());
+        // Same repo + stream tag, but a non-component asset: free.
+        assert!(
+            gh_record_conflict(&lock, &art(RELEASE_REPO, "qemu-v11.1.5-1", "notes.txt")).is_none()
+        );
+    }
+
     /// `EMBEDDED_LAB_QEMU_LOCKFILE` must parse/validate and cover every supported
     /// target of every component, so the embedded fallback is
     /// complete by construction.
@@ -1266,12 +1377,12 @@ mod tests {
     fn embedded_lab_qemu_lockfile_covers_every_supported_target() {
         let lock = Lockfile::parse_str(EMBEDDED_LAB_QEMU_LOCKFILE).unwrap();
         for component in Component::all() {
-            lock.tag(component).unwrap();
+            component_tag(&lock, component).unwrap();
             if component == Component::VirtioWin {
-                lock.artifact(component, HostTarget::LinuxX86_64).unwrap();
+                locked_entry(&lock, component, HostTarget::LinuxX86_64).unwrap();
             } else {
                 for target in component.supported_targets() {
-                    lock.artifact(component, *target).unwrap();
+                    locked_entry(&lock, component, *target).unwrap();
                 }
             }
         }

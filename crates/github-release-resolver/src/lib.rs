@@ -54,6 +54,7 @@ pub mod client;
 pub mod error;
 pub mod extract;
 pub mod fetch;
+pub mod lockfile;
 pub mod model;
 
 pub use checksum::{
@@ -63,6 +64,7 @@ pub use client::{artifact_for, DownloadedFile, GithubClient, DEFAULT_BASE_URL};
 pub use error::{Error, ErrorKind, Result};
 pub use extract::{extract_archive, is_archive_asset, ExtractOptions};
 pub use fetch::{ensure_cached, marker_matches, EnsureRequest, Fetched, MARKER_FILE};
+pub use lockfile::{LockEntry, Lockfile};
 pub use model::{
     artifact_from, glob_match, is_windows_reserved_component, resolve_from_releases, select_asset,
     select_release, validate_single_component, Artifact, AssetSelector, ChecksumSource, Ref,

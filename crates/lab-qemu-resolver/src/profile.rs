@@ -3,15 +3,14 @@
 //! verification. All of it sits on the generic core
 //! (`github-release-resolver`) + cache-manager groups.
 
-use crate::lockfile::{ComponentLock, GithubEntry, LockedArtifact, Lockfile, ANY_TARGET};
+use crate::lockfile::{component_tag, locked_entry, prune_component};
 use crate::targets::{asset_pattern, Component, HostTarget, RELEASE_REPO};
 use cache_manager::CacheRoot;
 use github_release_resolver::{
     ensure_cached, sha256_file_async, Artifact, AssetSelector, EnsureRequest, Error, GithubClient,
-    Ref, Repo, Result,
+    LockEntry, Lockfile, Ref, Repo, Result,
 };
 use serde::Serialize;
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub fn release_repo() -> Result<Repo> {
@@ -90,7 +89,7 @@ fn pin_looks_exact(component: Component, pin: &str) -> bool {
 // Live resolution
 // ---------------------------------------------------------------------------
 
-fn selector_for(component: Component, target: HostTarget) -> Result<AssetSelector> {
+pub(crate) fn selector_for(component: Component, target: HostTarget) -> Result<AssetSelector> {
     asset_pattern(component, target)
         .map(|p| {
             if p.contains('*') {
@@ -229,8 +228,8 @@ fn candidate_dests(
     lock: Option<&Lockfile>,
 ) -> Vec<PathBuf> {
     if let Some(lock) = lock {
-        if let Ok(tag) = lock.tag(component) {
-            return vec![dest_dir(root, component, tag, target)];
+        if let Ok(tag) = component_tag(lock, component) {
+            return vec![dest_dir(root, component, &tag, target)];
         }
     }
     // No lock: every cached tag dir (newest tag name first); for
@@ -419,19 +418,10 @@ fn artifact_from_locked(
     lock: &Lockfile,
     component: Component,
     target: HostTarget,
-) -> Result<(String, LockedArtifact, Artifact)> {
-    let locked = lock.artifact(component, target)?;
-    let tag = lock.tag(component)?.to_string();
-    let artifact = Artifact {
-        repo: RELEASE_REPO.to_string(),
-        tag: tag.clone(),
-        asset: locked.file.clone(),
-        url: locked.url.clone(),
-        size: locked.size,
-        sha256: Some(locked.sha256.clone()),
-        checksum_source: Some(github_release_resolver::ChecksumSource::Lock),
-    };
-    Ok((tag, locked, artifact))
+) -> Result<(String, LockEntry, Artifact)> {
+    let entry = locked_entry(lock, component, target)?;
+    let artifact = entry.artifact();
+    Ok((entry.tag.clone(), entry, artifact))
 }
 
 /// Locked fetch: zero API calls. Each component's artifact comes from the
@@ -529,8 +519,8 @@ pub async fn fetch_live(
 /// that same release (exactly-one enforced by the core). Checksums:
 /// API digest -> SHA256SUMS/sidecar -> computed while downloading
 /// (trust-on-first-use, allowed only here). virtio-win's live sidecar
-/// must match the chosen hash. Unmentioned components / the `github`
-/// section are preserved from `existing`.
+/// must match the chosen hash. Unmentioned components and generic
+/// sideload entries are preserved from `existing`.
 pub async fn update_lock(
     client: &GithubClient,
     existing: Option<Lockfile>,
@@ -546,17 +536,13 @@ pub async fn update_lock(
             None => PinSpec::StreamLatest(component.stream_prefix().to_string()),
         };
         let release = github_release_resolver::select_release(&releases, &spec.to_ref())?.clone();
-        let target_list: Vec<(String, HostTarget)> = if component == Component::VirtioWin {
-            vec![(ANY_TARGET.to_string(), HostTarget::LinuxX86_64)]
+        let target_list: Vec<HostTarget> = if component == Component::VirtioWin {
+            vec![HostTarget::LinuxX86_64]
         } else {
-            component
-                .supported_targets()
-                .iter()
-                .map(|t| (t.as_str().to_string(), *t))
-                .collect()
+            component.supported_targets().to_vec()
         };
-        let mut targets: BTreeMap<String, LockedArtifact> = BTreeMap::new();
-        for (key, target) in target_list {
+        let mut fresh: Vec<LockEntry> = Vec::new();
+        for target in target_list {
             let selector = selector_for(component, target)?;
             let mut artifact = github_release_resolver::artifact_for(&release, &repo, &selector)?;
             client.fill_checksum(&mut artifact, &release).await;
@@ -588,23 +574,21 @@ pub async fn update_lock(
                 artifact.sha256 = Some(downloaded.sha256);
                 artifact.checksum_source = Some(github_release_resolver::ChecksumSource::Computed);
             }
-            targets.insert(
-                key,
-                LockedArtifact {
-                    file: artifact.asset.clone(),
-                    url: artifact.url.clone(),
-                    size: artifact.size,
-                    sha256: artifact.sha256.clone().unwrap_or_default(),
-                },
-            );
-        }
-        lock.components.insert(
-            component.as_str().to_string(),
-            ComponentLock {
+            fresh.push(LockEntry {
+                repo: RELEASE_REPO.to_string(),
                 tag: release.tag_name.clone(),
-                targets,
-            },
-        );
+                asset: artifact.asset.clone(),
+                url: artifact.url.clone(),
+                size: artifact.size,
+                sha256: artifact.sha256.clone().unwrap_or_default(),
+            });
+        }
+        // Replace this component's stream entries wholesale (exactly
+        // one tag per component); other components and sideloads stay.
+        prune_component(&mut lock, component);
+        for entry in fresh {
+            lock.put(entry);
+        }
     }
     Ok(lock)
 }
@@ -656,21 +640,27 @@ pub async fn verify_locked(
 ) -> VerifyReport {
     let mut checks = Vec::new();
     for &component in &Component::all() {
-        let Ok(comp_lock) = lock.component(component) else {
-            checks.push(VerifyCheck {
-                component: component.as_str().into(),
-                tag: String::new(),
-                target: target.as_str().into(),
-                file: String::new(),
-                status: "incomplete-lock".into(),
-                required: true,
-                detail: "component missing from lockfile".into(),
-            });
-            continue;
+        // Missing or multi-tag stream: one incomplete-lock check for
+        // the component, carrying the real error — never a bogus
+        // empty-tag dest lookup.
+        let tag = match component_tag(lock, component) {
+            Ok(tag) => tag,
+            Err(e) => {
+                checks.push(VerifyCheck {
+                    component: component.as_str().into(),
+                    tag: String::new(),
+                    target: target.as_str().into(),
+                    file: String::new(),
+                    status: "incomplete-lock".into(),
+                    required: true,
+                    detail: e.to_string(),
+                });
+                continue;
+            }
         };
         let targets_to_check: Vec<(String, Option<HostTarget>)> =
             if component == Component::VirtioWin {
-                vec![(ANY_TARGET.into(), None)]
+                vec![("any".into(), None)]
             } else if all_targets {
                 component
                     .supported_targets()
@@ -682,32 +672,30 @@ pub async fn verify_locked(
             };
         for (key, maybe_target) in targets_to_check {
             let required = maybe_target.is_none() || maybe_target == Some(target);
-            let Some(locked) = comp_lock.targets.get(&key) else {
-                checks.push(VerifyCheck {
-                    component: component.as_str().into(),
-                    tag: comp_lock.tag.clone(),
-                    target: key.clone(),
-                    file: String::new(),
-                    status: "incomplete-lock".into(),
-                    required: true,
-                    detail: format!("no lock entry for target {key}"),
-                });
-                continue;
+            let locked = match locked_entry(lock, component, maybe_target.unwrap_or(target)) {
+                Ok(e) => e,
+                Err(e) => {
+                    checks.push(VerifyCheck {
+                        component: component.as_str().into(),
+                        tag: tag.clone(),
+                        target: key.clone(),
+                        file: String::new(),
+                        status: "incomplete-lock".into(),
+                        required: true,
+                        detail: e.to_string(),
+                    });
+                    continue;
+                }
             };
-            let dest = dest_dir(
-                root,
-                component,
-                &comp_lock.tag,
-                maybe_target.unwrap_or(target),
-            );
+            let dest = dest_dir(root, component, &tag, maybe_target.unwrap_or(target));
             let (status, detail) =
-                check_cached_artifact(component, maybe_target.unwrap_or(target), &dest, locked)
+                check_cached_artifact(component, maybe_target.unwrap_or(target), &dest, &locked)
                     .await;
             checks.push(VerifyCheck {
                 component: component.as_str().into(),
-                tag: comp_lock.tag.clone(),
+                tag: tag.clone(),
                 target: key,
-                file: locked.file.clone(),
+                file: locked.asset.clone(),
                 status: status.into(),
                 required,
                 detail,
@@ -743,8 +731,10 @@ pub async fn verify_cached_artifact_at(
     file: &str,
     sha256: &str,
 ) -> (&'static str, String) {
-    let locked = LockedArtifact {
-        file: file.to_string(),
+    let locked = LockEntry {
+        repo: RELEASE_REPO.to_string(),
+        tag: String::new(),
+        asset: file.to_string(),
         url: String::new(),
         size: 0,
         sha256: sha256.to_string(),
@@ -756,7 +746,7 @@ async fn check_cached_artifact(
     component: Component,
     target: HostTarget,
     dest: &Path,
-    locked: &LockedArtifact,
+    locked: &LockEntry,
 ) -> (&'static str, String) {
     if component == Component::VirtioWin {
         let iso = dest.join("virtio-win.iso");
@@ -774,7 +764,7 @@ async fn check_cached_artifact(
             Err(e) => ("missing", format!("hashing {}: {e}", iso.display())),
         };
     }
-    let archive = dest.join(".artifact").join(&locked.file);
+    let archive = dest.join(".artifact").join(&locked.asset);
     if archive.is_file() {
         return match sha256_file_async(&archive).await {
             Ok(actual) if actual.eq_ignore_ascii_case(&locked.sha256) => {
@@ -952,31 +942,23 @@ pub async fn gh_resolve(
     Ok(GhResolved { release, artifact })
 }
 
-/// Locked `gh` artifact from the lockfile's `github` section (exact tag
-/// refs only), or a resolution error when absent.
+/// Locked `gh` artifact from the lockfile's generic entries (exact
+/// tag refs only), or a resolution error when absent.
 pub fn gh_locked_artifact(
     lock: &Lockfile,
     repo: &Repo,
     tag: &str,
     asset: &str,
 ) -> Result<Artifact> {
-    let entry: &GithubEntry = lock
-        .github_entry(&repo.full_name(), tag, asset)
+    let entry = lock
+        .get(&repo.full_name(), tag, asset)
         .ok_or_else(|| {
             Error::resolution(format!(
-                "lockfile has no github entry for {}@{tag}/{asset} (fail closed; fetch unlocked or record it first)",
+                "lockfile has no entry for {}@{tag}/{asset} (fail closed; fetch unlocked or record it first)",
                 repo.full_name()
             ))
         })?;
-    Ok(Artifact {
-        repo: entry.repo.clone(),
-        tag: entry.tag.clone(),
-        asset: entry.asset.clone(),
-        url: entry.url.clone(),
-        size: entry.size,
-        sha256: Some(entry.sha256.clone()),
-        checksum_source: Some(github_release_resolver::ChecksumSource::Lock),
-    })
+    Ok(entry.artifact())
 }
 
 #[cfg(test)]

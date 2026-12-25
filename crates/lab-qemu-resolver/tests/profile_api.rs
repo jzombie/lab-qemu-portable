@@ -3,10 +3,9 @@
 //! hashing, and versioned-layout path location.
 
 use lab_qemu_resolver::{
-    cache_root_at, dest_dir, locate_paths, verify_locked, Component, ComponentLock, HostTarget,
-    LockedArtifact, Lockfile,
+    asset_pattern, cache_root_at, dest_dir, locate_paths, verify_locked, Component, HostTarget,
+    LockEntry, Lockfile, RELEASE_REPO,
 };
-use std::collections::BTreeMap;
 use std::path::Path;
 
 // sha256("abc")
@@ -16,56 +15,38 @@ fn tempdir() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
 
-fn locked(file: &str, sha: &str) -> LockedArtifact {
-    LockedArtifact {
-        file: file.into(),
-        url: format!("https://example.invalid/{file}"),
+fn entry(tag: &str, asset: &str, sha: &str) -> LockEntry {
+    LockEntry {
+        repo: RELEASE_REPO.into(),
+        tag: tag.into(),
+        asset: asset.into(),
+        url: format!("https://example.invalid/{asset}"),
         size: 3,
         sha256: sha.into(),
     }
 }
 
 fn lock() -> Lockfile {
-    let mut qemu_targets = BTreeMap::new();
-    qemu_targets.insert(
-        "macos-arm64".into(),
-        locked("qemu-portable-macos-arm64-11.1.4.tar.gz", ABC_SHA256),
-    );
-    let mut wimlib_targets = BTreeMap::new();
-    wimlib_targets.insert(
-        "macos-arm64".into(),
-        locked("wimlib-portable-macos-arm64-1.14.5.tar.gz", ABC_SHA256),
-    );
-    let mut virtio_targets = BTreeMap::new();
-    virtio_targets.insert("any".into(), locked("virtio-win.iso", ABC_SHA256));
-    Lockfile {
-        version: 1,
-        repo: "jzombie/lab-qemu-portable".into(),
-        components: BTreeMap::from([
-            (
-                "qemu".into(),
-                ComponentLock {
-                    tag: "qemu-v11.1.4-77".into(),
-                    targets: qemu_targets,
-                },
-            ),
-            (
-                "wimlib".into(),
-                ComponentLock {
-                    tag: "wimlib-v1.14.5-62".into(),
-                    targets: wimlib_targets,
-                },
-            ),
-            (
-                "virtio-win".into(),
-                ComponentLock {
-                    tag: "drivers-20261221".into(),
-                    targets: virtio_targets,
-                },
-            ),
-        ]),
-        github: BTreeMap::new(),
-    }
+    let mut lock = Lockfile::new();
+    lock.put(entry(
+        "qemu-v11.1.4-77",
+        "qemu-portable-macos-arm64-11.1.4.tar.gz",
+        ABC_SHA256,
+    ));
+    lock.put(entry(
+        "wimlib-v1.14.5-62",
+        "wimlib-portable-macos-arm64-1.14.5.tar.gz",
+        ABC_SHA256,
+    ));
+    lock.put(entry("drivers-20261221", "virtio-win.iso", ABC_SHA256));
+    lock
+}
+
+/// Realistic asset file name for a component+target (the profile
+/// asset pattern with the version filled in), so locked lookup by
+/// pattern finds it.
+fn patterned_file(component: Component, target: HostTarget, version: &str) -> Option<String> {
+    asset_pattern(component, target).map(|p| p.replace('*', version))
 }
 
 fn write(path: &Path, bytes: &[u8]) {
@@ -155,28 +136,12 @@ async fn verify_all_targets_fails_on_tampered_non_host_cache() {
     // beyond supported lists are ignored by verify).
     let mut lock = lock();
     for target in HostTarget::all() {
-        lock.components
-            .get_mut("qemu")
-            .unwrap()
-            .targets
-            .entry(target.as_str().to_string())
-            .or_insert_with(|| {
-                locked(
-                    &format!("qemu-portable-{}-11.1.4.tar.gz", target.as_str()),
-                    ABC_SHA256,
-                )
-            });
-        lock.components
-            .get_mut("wimlib")
-            .unwrap()
-            .targets
-            .entry(target.as_str().to_string())
-            .or_insert_with(|| {
-                locked(
-                    &format!("wimlib-portable-{}-1.14.5.tar.gz", target.as_str()),
-                    ABC_SHA256,
-                )
-            });
+        if let Some(file) = patterned_file(Component::Qemu, target, "11.1.4") {
+            lock.put(entry("qemu-v11.1.4-77", &file, ABC_SHA256));
+        }
+        if let Some(file) = patterned_file(Component::Wimlib, target, "1.14.5") {
+            lock.put(entry("wimlib-v1.14.5-62", &file, ABC_SHA256));
+        }
     }
 
     // Host (macos-arm64) entries verify ok…
@@ -217,7 +182,7 @@ async fn verify_all_targets_fails_on_tampered_non_host_cache() {
     // …and a non-host (windows) qemu cache is present and intact.
     let win = HostTarget::WindowsX86_64;
     let win_dest = dest_dir(&root, Component::Qemu, "qemu-v11.1.4-77", win);
-    let win_file = format!("qemu-portable-{}-11.1.4.tar.gz", win.as_str());
+    let win_file = patterned_file(Component::Qemu, win, "11.1.4").unwrap();
     write(&win_dest.join(".artifact").join(&win_file), b"abc");
     write(
         &win_dest.join(".github-release-resolver.json"),

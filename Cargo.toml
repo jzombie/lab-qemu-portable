@@ -23,6 +23,7 @@ lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "x
 reqwest = { version = "0.13.5", features = ["rustls", "stream", "json"] }
 reqwest-drive = "0.13.5-alpha.3"
 reqwest-middleware = "0.5"
+schema-seal = "0.4.0"
 sha2 = "0.11"
 # Must match reqwest-drive's simd-r-drive requirement exactly (alpha lockstep).
 simd-r-drive = "0.18.0-alpha"
@@ -31,6 +32,9 @@ tar = ">=0.4.46, <0.5"
 tempfile = "3"
 tokio = { version = "1" }
 zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[patch.crates-io]
+schema-seal = { path = "../schema-seal" }
 
 [profile.release]
 lto = "thin"

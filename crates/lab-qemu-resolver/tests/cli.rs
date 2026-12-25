@@ -16,33 +16,44 @@ fn tempdir() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
 
-fn locked(file: &str) -> serde_json::Value {
+fn entry(tag: &str, asset: &str, sha: char) -> serde_json::Value {
     serde_json::json!({
-        "file": file,
-        "url": format!("https://example.invalid/{file}"),
+        "repo": "jzombie/lab-qemu-portable",
+        "tag": tag,
+        "asset": asset,
+        "url": format!("https://example.invalid/{asset}"),
         "size": 10,
-        "sha256": "a".repeat(64),
+        "sha256": sha.to_string().repeat(64),
     })
 }
 
+fn entry_key(tag: &str, asset: &str) -> String {
+    format!("jzombie/lab-qemu-portable@{tag}/{asset}")
+}
+
 fn write_lock(dir: &Path) -> PathBuf {
-    let lock = serde_json::json!({
-        "version": 1,
-        "repo": "jzombie/lab-qemu-portable",
-        "components": {
-            "qemu": {"tag": "qemu-v11.1.4-77", "targets": {
-                "macos-arm64": locked("qemu-portable-macos-arm64-11.1.4.tar.gz"),
-                "linux-x86_64": locked("qemu-portable-linux-x86_64-11.1.4.tar.xz"),
-            }},
-            "wimlib": {"tag": "wimlib-v1.14.5-62", "targets": {
-                "macos-arm64": locked("wimlib-portable-macos-arm64-1.14.5.tar.gz"),
-            }},
-            "virtio-win": {"tag": "drivers-20261221", "targets": {"any": {
-                "file": "virtio-win.iso", "url": "https://example.invalid/virtio-win.iso",
-                "size": 10, "sha256": "b".repeat(64)
-            }}},
-        },
-    });
+    let mut entries = serde_json::Map::new();
+    for (tag, asset, sha) in [
+        (
+            "qemu-v11.1.4-77",
+            "qemu-portable-macos-arm64-11.1.4.tar.gz",
+            'a',
+        ),
+        (
+            "qemu-v11.1.4-77",
+            "qemu-portable-linux-x86_64-11.1.4.tar.xz",
+            'a',
+        ),
+        (
+            "wimlib-v1.14.5-62",
+            "wimlib-portable-macos-arm64-1.14.5.tar.gz",
+            'a',
+        ),
+        ("drivers-20261221", "virtio-win.iso", 'b'),
+    ] {
+        entries.insert(entry_key(tag, asset), entry(tag, asset, sha));
+    }
+    let lock = serde_json::json!({ "version": 1, "entries": entries });
     let path = dir.join("lab-qemu.lock.json");
     std::fs::write(&path, serde_json::to_string_pretty(&lock).unwrap()).unwrap();
     path
@@ -356,10 +367,13 @@ fn cache_lockfile_takes_precedence_over_embedded() {
     std::fs::create_dir_all(&cache).unwrap();
     let custom = serde_json::json!({
         "version": 1,
-        "repo": "jzombie/lab-qemu-portable",
-        "components": {"qemu": {"tag": "qemu-v0.0.1-1", "targets": {
-            "macos-arm64": {"file": "qemu-x.tar.gz", "url": "https://example.invalid/qemu-x.tar.gz", "size": 1, "sha256": "c".repeat(64)}
-        }}},
+        "entries": {
+            (entry_key("qemu-v0.0.1-1", "qemu-portable-macos-arm64-0.0.1.tar.gz")): {
+                "repo": "jzombie/lab-qemu-portable", "tag": "qemu-v0.0.1-1",
+                "asset": "qemu-portable-macos-arm64-0.0.1.tar.gz", "url": "https://example.invalid/qemu-portable-macos-arm64-0.0.1.tar.gz",
+                "size": 1, "sha256": "c".repeat(64),
+            }
+        },
     });
     std::fs::write(
         cache.join("lab-qemu.lock.json"),
@@ -488,10 +502,26 @@ fn lock_update_creates_missing_explicit_lockfile() {
     );
     let v: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&new_lock).unwrap()).unwrap();
-    assert_eq!(v["components"]["qemu"]["tag"], "qemu-v99.0.1-1");
+    let keys: Vec<&str> = v["entries"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert!(
+        keys.iter().any(|k| k.contains("@qemu-v99.0.1-1/")),
+        "{keys:?}"
+    );
     // Unmentioned components are seeded from the embedded pins.
-    assert_eq!(v["components"]["wimlib"]["tag"], "wimlib-v1.14.5-62");
-    assert_eq!(v["components"]["virtio-win"]["tag"], "drivers-20261221");
+    assert!(
+        keys.iter().any(|k| k.contains("@wimlib-v1.14.5-62/")),
+        "{keys:?}"
+    );
+    assert!(
+        keys.iter()
+            .any(|k| k.contains("@drivers-20261221/virtio-win.iso")),
+        "{keys:?}"
+    );
 }
 
 /// SEV-3 regression: a locked read with an explicit `--lockfile`
@@ -572,19 +602,19 @@ fn paths_missing_or_corrupt_explicit_lockfile_fails_closed() {
 
 /// Build a minimal qemu-portable tar.gz (extracted binaries at the
 /// layout `locate_in_dest` expects) served by the download stub.
-fn make_qemu_tar_gz() -> (Vec<u8>, String) {
+fn make_qemu_tar_gz(system_bin: &str) -> (Vec<u8>, String) {
     use sha2::{Digest, Sha256};
     let mut gz: Vec<u8> = Vec::new();
     {
         let enc = flate2::write::GzEncoder::new(&mut gz, flate2::Compression::default());
         let mut tar = tar::Builder::new(enc);
         for name in [
-            "qemu-portable/bin/qemu-system-x86_64",
-            "qemu-portable/bin/qemu-img",
+            format!("qemu-portable/bin/{system_bin}"),
+            "qemu-portable/bin/qemu-img".to_string(),
         ] {
             let data: &[u8] = b"x";
             let mut header = tar::Header::new_gnu();
-            header.set_path(name).unwrap();
+            header.set_path(&name).unwrap();
             header.set_size(data.len() as u64);
             header.set_mode(0o755);
             header.set_cksum();
@@ -644,41 +674,51 @@ fn start_loopback_download_server(
 /// download qemu only — no wimlib or virtio-win requests at all.
 #[test]
 fn bare_fetch_downloads_only_qemu() {
-    let (archive, sha) = make_qemu_tar_gz();
+    let (archive, sha) = make_qemu_tar_gz("qemu-system-aarch64");
     let (base, requests) = start_loopback_download_server(archive.clone());
     let dir = tempdir();
     let cwd = dir.path().join("cwd");
     std::fs::create_dir_all(&cwd).unwrap();
     let cache = dir.path().join("cache");
     let cache_s = cache.to_string_lossy().into_owned();
-    let lock = serde_json::json!({
-        "version": 1,
-        "repo": "jzombie/lab-qemu-portable",
-        "components": {
-            "qemu": {"tag": "qemu-v99.0.1-1", "targets": {
-                "linux-x86_64": {
-                    "file": "qemu-portable-linux-x86_64-99.0.1.tar.gz",
-                    "url": format!("{base}/dl/qemu-portable-linux-x86_64-99.0.1.tar.gz"),
-                    "size": archive.len(),
-                    "sha256": sha,
-                },
-            }},
-            "wimlib": {"tag": "wimlib-v99.0.1-1", "targets": {
-                "linux-x86_64": locked("wimlib-portable-linux-x86_64-99.0.1.tar.gz"),
-            }},
-            "virtio-win": {"tag": "drivers-20261221", "targets": {"any": {
-                "file": "virtio-win.iso",
-                "url": format!("{base}/dl/virtio-win.iso"),
-                "size": 1,
-                "sha256": "c".repeat(64),
-            }}},
-        },
-    });
-    // Point wimlib's URL at the stub too, so any stray request is recorded.
-    let mut lock = lock;
-    lock["components"]["wimlib"]["targets"]["linux-x86_64"]["url"] = serde_json::Value::String(
-        format!("{base}/dl/wimlib-portable-linux-x86_64-99.0.1.tar.gz"),
+    // Wimlib's URL also points at the stub, so any stray request is recorded.
+    let mut entries = serde_json::Map::new();
+    let mut stub_entry = entry(
+        "wimlib-v99.0.1-1",
+        "wimlib-portable-macos-arm64-99.0.1.tar.gz",
+        'a',
     );
+    stub_entry["url"] = serde_json::Value::String(format!(
+        "{base}/dl/wimlib-portable-macos-arm64-99.0.1.tar.gz"
+    ));
+    entries.insert(
+        entry_key(
+            "wimlib-v99.0.1-1",
+            "wimlib-portable-macos-arm64-99.0.1.tar.gz",
+        ),
+        stub_entry,
+    );
+    entries.insert(
+        entry_key("qemu-v99.0.1-1", "qemu-portable-macos-arm64-99.0.1.tar.gz"),
+        serde_json::json!({
+            "repo": "jzombie/lab-qemu-portable", "tag": "qemu-v99.0.1-1",
+            "asset": "qemu-portable-macos-arm64-99.0.1.tar.gz",
+            "url": format!("{base}/dl/qemu-portable-macos-arm64-99.0.1.tar.gz"),
+            "size": archive.len(),
+            "sha256": sha,
+        }),
+    );
+    entries.insert(
+        entry_key("drivers-20261221", "virtio-win.iso"),
+        serde_json::json!({
+            "repo": "jzombie/lab-qemu-portable", "tag": "drivers-20261221",
+            "asset": "virtio-win.iso",
+            "url": format!("{base}/dl/virtio-win.iso"),
+            "size": 1,
+            "sha256": "c".repeat(64),
+        }),
+    );
+    let lock = serde_json::json!({ "version": 1, "entries": entries });
     let lock_path = dir.path().join("lab-qemu.lock.json");
     std::fs::write(&lock_path, serde_json::to_string_pretty(&lock).unwrap()).unwrap();
     let lock_s = lock_path.to_string_lossy().into_owned();
@@ -694,7 +734,7 @@ fn bare_fetch_downloads_only_qemu() {
             "--lockfile",
             &lock_s,
             "--target",
-            "linux-x86_64",
+            "macos-arm64",
         ],
     );
     assert_eq!(o.code, 0, "stdout: {} stderr: {}", o.stdout, o.stderr);
@@ -705,7 +745,7 @@ fn bare_fetch_downloads_only_qemu() {
     assert!(v["paths"]["qemu_system"]
         .as_str()
         .unwrap()
-        .ends_with("qemu-system-x86_64"));
+        .ends_with("qemu-system-aarch64"));
 
     let seen = requests.lock().unwrap().join("\n");
     assert!(
