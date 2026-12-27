@@ -52,6 +52,22 @@ impl LockEntry {
     }
 }
 
+/// schema-seal dump mode for this format's schema lockfile:
+/// **rolling**. The dumped file is the stable
+/// `schemas/github-release-lockfile.schema.json` (the spec version
+/// lives inside the payload), so a spec version bump rewrites the
+/// same file in place as an ordinary diff instead of accumulating
+/// a new `github-release-lockfile.v<N>.schema.json` per version.
+/// The writer (`examples/dump_lockfile_schema.rs`) and the drift
+/// gate (`committed_lockfile_schema_matches_code`) must pass the
+/// same value — schema-seal resolves paths the same way on both
+/// sides, and a mismatch makes the gate look for a file the writer
+/// never wrote. Rolling is dump/gate mode only: the lockfile
+/// *data* format version (`Lockfile::version`, currently 1) and
+/// the strict validation in `parse_text` are unchanged.
+#[doc(hidden)]
+pub const LOCKFILE_SCHEMA_ROLLING: bool = true;
+
 /// schema-seal spec for this format: the strict structural layer
 /// (see module docs). Map keys are data, so key consistency is a
 /// semantic check in `Lockfile::validate`.
@@ -386,7 +402,11 @@ mod tests {
 
     #[test]
     fn committed_lockfile_schema_matches_code() {
-        schema_seal::testing::assert_lockfiles_match(&[lockfile_schema().clone()], &schemas_dir());
+        schema_seal::testing::assert_lockfiles_match(
+            &[lockfile_schema().clone()],
+            &schemas_dir(),
+            LOCKFILE_SCHEMA_ROLLING,
+        );
     }
 
     #[test]

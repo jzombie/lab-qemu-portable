@@ -21,12 +21,6 @@ tempfile = "3"
 github-release-resolver = { path = "../crates/github-release-resolver" }
 lab-qemu-resolver = { path = "../crates/lab-qemu-resolver" }
 
-# lab-qemu-resolver depends on github-release-resolver by crates.io version
-# only (pre-publish); patch to the local sibling like the root workspace does.
-[patch.crates-io]
-github-release-resolver = { path = "../crates/github-release-resolver" }
-schema-seal = { path = "../../schema-seal" }
-
 [[bin]]
 name = "extract_archive"
 path = "fuzz_targets/extract_archive.rs"

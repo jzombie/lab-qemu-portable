@@ -1636,7 +1636,9 @@ checksum = "9d6a5ee0111f29595ffb95fc780133e0761a4482075b081b45b35a75aa526078"
 
 [[package]]
 name = "schema-seal"
-version = "0.4.0"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b30dfd5f59c2a7ed107524620241170ed1792e1011a8460494416779938abce"
 dependencies = [
  "base64",
  "ed25519-dalek",
