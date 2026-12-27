@@ -1,0 +1,11 @@
+{
+  "targets": [
+    {
+      "name": "readme-github-release-resolver",
+      "out": "crates/github-release-resolver/README.md",
+      "values": ".oxdock/template/readme-github-release-resolver/values.json",
+      "template": ".oxdock/template/readme-github-release-resolver/README.md.tmpl",
+      "fragments": {}
+    }
+  ]
+}

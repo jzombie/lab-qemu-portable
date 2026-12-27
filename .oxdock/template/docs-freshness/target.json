@@ -1,0 +1,11 @@
+{
+  "targets": [
+    {
+      "name": "docs-freshness",
+      "out": ".github/workflows/docs-freshness.yml",
+      "values": ".oxdock/template/docs-freshness/values.json",
+      "template": ".oxdock/template/docs-freshness/docs-freshness.yml.tmpl",
+      "fragments": {}
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "targets": [
+    {
+      "name": "readme-lab-qemu-resolver",
+      "out": "crates/lab-qemu-resolver/README.md",
+      "values": ".oxdock/template/readme-lab-qemu-resolver/values.json",
+      "template": ".oxdock/template/readme-lab-qemu-resolver/README.md.tmpl",
+      "fragments": {}
+    }
+  ]
+}

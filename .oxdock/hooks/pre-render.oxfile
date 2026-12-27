@@ -1,0 +1,228 @@
+# Pre-render hook (.oxdock-render.json `hooks.pre`): derives the
+# global values every README template consumes, so a release bump
+# lands in the manifests and the embedded lockfile only:
+#   github_release_resolver, lab_qemu_resolver: each crate's
+#     [package] name/version from its Cargo.toml.
+#   workspace, workspace_url: the repository URL in
+#     [workspace.package] and its final path segment.
+#   pins: the tested pin tags (qemu_tag, wimlib_tag, drivers_tag)
+#     read from EMBEDDED_LAB_QEMU_LOCKFILE in the lab-qemu binary
+#     source — the lockfile entries' `"tag": "..."` lines, first
+#     hit per stream. qemu_series drops a trailing `-<rebuild>`
+#     segment (qemu-v11.1.4-77 -> qemu-v11.1.4) and
+#     qemu_minor_series drops the last version component of the
+#     series (qemu-v11.1.4 -> qemu-v11.1), matching the `--pin`
+#     examples in the READMEs.
+#   oxdock_version: the running oxdock-render's version
+#     (`oxdock-render --version`), so the generated
+#     docs-freshness workflow pins the setup action to the
+#     renderer that produced it — upgrading the local binary
+#     and re-rendering bumps the CI pin, and CI (which installs
+#     the pinned release) re-renders to identical bytes.
+# It also regenerates each crate template's values.json: the
+# crates are enumerated from [workspace] members in the root
+# manifest, each member's [package] name feeds its template's
+# H1, matched to its template by output directory, so no
+# values.json is hand-edited and a manifest rename propagates.
+# Runs inside oxdock-render before the child assembles, so the
+# values written here are what the render reads.
+IMPORT [STD]
+# Only the non-seeded names: the engine already mirrors PATH, HOME,
+# USERPROFILE, TMPDIR, TEMP/TMP, APPDATA/LOCALAPPDATA, SystemRoot,
+# PATHEXT, etc. from the host at session start (ENV_CONTRACTS seeded
+# defaults). The workspace root is an io override the render host
+# inserts.
+INHERIT_ENV [
+  OXDOCK_WORKSPACE_ROOT
+]
+WORKSPACE LOCAL
+WORKDIR "{{ env:OXDOCK_WORKSPACE_ROOT }}"
+
+TYPE TARGET_ONE = MAP<
+  name: STRING,
+  out: STRING,
+  values: STRING,
+  template: STRING,
+  fragments: MAP<ANY>
+>
+TYPE TARGET_FILE = MAP<
+  targets: LIST<TARGET_ONE>
+>
+TYPE NAME_VALUES = MAP<
+  name: STRING
+>
+LET $ws_manifest: MAP<ANY> = LOAD_TOML("Cargo.toml")
+LET $members: LIST<STRING> = $ws_manifest.workspace.members
+LET $target_files: LIST<STRING> = GLOB(".oxdock/template/*/target.json")
+FOR $member: STRING IN $members {
+  LET $member_dir: STRING = $member
+  LET $manifest_path: STRING = "{{ $member }}/Cargo.toml"
+  IF $member == "." {
+    $member_dir = ""
+    $manifest_path = "Cargo.toml"
+  }
+  LET $pkg: MAP<ANY> = LOAD_TOML($manifest_path)
+  LET $name: STRING = $pkg.package.name
+  FOR $target_file: STRING IN $target_files {
+    LET $tj: TARGET_FILE = LOAD_JSON($target_file)
+    LET $t: TARGET_ONE = $tj.targets.0
+    LET $segments: LIST<STRING> = TEXT_SPLIT($t.out, "/")
+    LET $last: INT = LEN($segments) - 1
+    LET $kept: LIST<STRING> = []
+    LET $i: INT = 0
+    FOR $seg: STRING IN $segments {
+      IF $i < $last {
+        LIST_APPEND $kept $seg
+      }
+      $i = $i + 1
+    }
+    LET $out_dir: STRING = TEXT_JOIN($kept, "/")
+    IF $out_dir == $member_dir {
+      # Only templates consuming $ctx.name get name values;
+      # other targets keep whatever their own values carry.
+      LET $tmpl_src: STRING = READ $t.template
+      IF TEXT_MATCH($tmpl_src, "ctx.name") {
+        LET $name_values: NAME_VALUES = {
+          name: $name
+        }
+        LET $name_json: STRING = TO_JSON($name_values)
+        WRITE $t.values $name_json
+      }
+    }
+  }
+}
+
+LET $gh_pkg: MAP<ANY> = LOAD_TOML("crates/github-release-resolver/Cargo.toml")
+LET $gh_name: STRING = $gh_pkg.package.name
+LET $gh_version: STRING = $gh_pkg.package.version
+LET $lq_pkg: MAP<ANY> = LOAD_TOML("crates/lab-qemu-resolver/Cargo.toml")
+LET $lq_name: STRING = $lq_pkg.package.name
+LET $lq_version: STRING = $lq_pkg.package.version
+
+LET $workspace_url: STRING = $ws_manifest.workspace.package.repository
+LET $workspace: STRING = ""
+LET $url_parts: LIST<STRING> = TEXT_SPLIT($workspace_url, "/")
+FOR $part: STRING IN $url_parts {
+  $workspace = $part
+}
+IF $workspace == "" {
+  FAIL "pre-render hook: could not derive workspace name from repository '{{ $workspace_url }}'"
+}
+
+LET $bin_src: STRING = READ "crates/lab-qemu-resolver/src/bin/lab-qemu-resolver.rs"
+LET $bin_lines: LIST<STRING> = TEXT_SPLIT($bin_src, "\n")
+LET $qemu_tag: STRING = ""
+LET $wimlib_tag: STRING = ""
+LET $drivers_tag: STRING = ""
+FOR $line: STRING IN $bin_lines {
+  LET $trimmed: STRING = TEXT_TRIM($line)
+  IF TEXT_MATCH($trimmed, "^\"tag\": \"") {
+    LET $fields: LIST<STRING> = TEXT_SPLIT($trimmed, "\"")
+    LET $tag: STRING = $fields.3
+    IF TEXT_MATCH($tag, "^qemu-v") {
+      IF $qemu_tag == "" {
+        $qemu_tag = $tag
+      }
+    }
+    IF TEXT_MATCH($tag, "^wimlib-v") {
+      IF $wimlib_tag == "" {
+        $wimlib_tag = $tag
+      }
+    }
+    IF TEXT_MATCH($tag, "^drivers-") {
+      IF $drivers_tag == "" {
+        $drivers_tag = $tag
+      }
+    }
+  }
+}
+IF $qemu_tag == "" {
+  FAIL "pre-render hook: no qemu-v* tag found in EMBEDDED_LAB_QEMU_LOCKFILE (crates/lab-qemu-resolver/src/bin/lab-qemu-resolver.rs)"
+}
+IF $wimlib_tag == "" {
+  FAIL "pre-render hook: no wimlib-v* tag found in EMBEDDED_LAB_QEMU_LOCKFILE (crates/lab-qemu-resolver/src/bin/lab-qemu-resolver.rs)"
+}
+IF $drivers_tag == "" {
+  FAIL "pre-render hook: no drivers-* tag found in EMBEDDED_LAB_QEMU_LOCKFILE (crates/lab-qemu-resolver/src/bin/lab-qemu-resolver.rs)"
+}
+
+# Series forms for the `--pin` examples: drop the trailing
+# `-<rebuild>` segment when the tag carries one (more than two
+# `-` parts), then drop the last `.` component.
+LET $qemu_series: STRING = $qemu_tag
+LET $tag_parts: LIST<STRING> = TEXT_SPLIT($qemu_tag, "-")
+IF LEN($tag_parts) > 2 {
+  LET $kept_parts: LIST<STRING> = []
+  LET $j: INT = 0
+  FOR $seg: STRING IN $tag_parts {
+    IF $j < LEN($tag_parts) - 1 {
+      LIST_APPEND $kept_parts $seg
+    }
+    $j = $j + 1
+  }
+  $qemu_series = TEXT_JOIN($kept_parts, "-")
+}
+LET $qemu_minor_series: STRING = $qemu_series
+LET $ver_parts: LIST<STRING> = TEXT_SPLIT($qemu_series, ".")
+IF LEN($ver_parts) > 2 {
+  LET $kept_ver: LIST<STRING> = []
+  LET $k: INT = 0
+  FOR $seg: STRING IN $ver_parts {
+    IF $k < LEN($ver_parts) - 1 {
+      LIST_APPEND $kept_ver $seg
+    }
+    $k = $k + 1
+  }
+  $qemu_minor_series = TEXT_JOIN($kept_ver, ".")
+}
+
+LET $render_ver: STRING = RUN ["oxdock-render", "--version"]
+LET $ver_fields: LIST<STRING> = TEXT_FIELDS($render_ver)
+LET $oxdock_version: STRING = $ver_fields.1
+IF $oxdock_version == "" {
+  FAIL "pre-render hook: could not parse oxdock-render version from '{{ $render_ver }}'"
+}
+
+TYPE GLOBAL_VALUES = MAP<
+  github_release_resolver: MAP<
+    name: STRING,
+    version: STRING
+  >,
+  lab_qemu_resolver: MAP<
+    name: STRING,
+    version: STRING
+  >,
+  oxdock_version: STRING,
+  pins: MAP<
+    drivers_tag: STRING,
+    qemu_minor_series: STRING,
+    qemu_series: STRING,
+    qemu_tag: STRING,
+    wimlib_tag: STRING
+  >,
+  workspace: STRING,
+  workspace_url: STRING
+>
+LET $values: GLOBAL_VALUES = {
+  github_release_resolver: {
+    name: $gh_name,
+    version: $gh_version
+  },
+  lab_qemu_resolver: {
+    name: $lq_name,
+    version: $lq_version
+  },
+  oxdock_version: $oxdock_version,
+  pins: {
+    drivers_tag: $drivers_tag,
+    qemu_minor_series: $qemu_minor_series,
+    qemu_series: $qemu_series,
+    qemu_tag: $qemu_tag,
+    wimlib_tag: $wimlib_tag
+  },
+  workspace: $workspace,
+  workspace_url: $workspace_url
+}
+LET $json: STRING = TO_JSON($values)
+WRITE ".oxdock/template/_global/values.json" $json
+ECHO_STDERR "pre-render hook: wrote .oxdock/template/_global/values.json"
