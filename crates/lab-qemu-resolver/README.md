@@ -14,7 +14,7 @@ The binary is named **`lab-qemu`** (crate: `lab-qemu-resolver`).
 cargo install lab-qemu-resolver
 ```
 
-Or as a library: `lab-qemu-resolver = "0.1.0"`.
+Or as a library: `lab-qemu-resolver = "0.1.0-alpha"`.
 
 ## Quick start
 

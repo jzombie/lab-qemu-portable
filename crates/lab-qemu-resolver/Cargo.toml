@@ -1,6 +1,6 @@
 [package]
 name = "lab-qemu-resolver"
-version = "0.1.0"
+version = "0.1.0-alpha"
 description = "lab-qemu-portable profile and CLI on top of github-release-resolver: QEMU / wimlib / virtio-win streams, locked offline fetch, verified cache"
 documentation = "https://docs.rs/lab-qemu-resolver"
 keywords = ["qemu", "wimlib", "virtio", "github", "release"]

@@ -1,6 +1,6 @@
 [package]
 name = "github-release-resolver"
-version = "0.1.0"
+version = "0.1.0-alpha"
 description = "Lockfile-first GitHub Release resolver: resolve, download, SHA-256 verify, cache, and safely extract release assets"
 documentation = "https://docs.rs/github-release-resolver"
 keywords = ["github", "release", "download", "sha256", "cache"]
