@@ -360,8 +360,10 @@ fn list_releases_via_loopback() {
     let o = run(&args);
     assert_eq!(o.code, 0, "stdout: {} stderr: {}", o.stdout, o.stderr);
     assert!(
-        o.stdout
-            .contains("qemu-v99.0.1 2026-01-01T00:00:00Z (1 assets)"),
+        o.stdout.contains(&format!(
+            "qemu-v99.0.1  2026-01-01T00:00:00Z\n  qemu-portable-linux-x86_64-99.0.1.tar.xz  sha256:{}  123 B",
+            "a".repeat(64)
+        )),
         "stdout: {}",
         o.stdout
     );
@@ -380,6 +382,164 @@ fn list_releases_via_loopback() {
     let v: serde_json::Value = serde_json::from_str(&o.stdout).unwrap();
     assert_eq!(v["repo"], "someowner/somerepo");
     assert_eq!(v["releases"][0]["tag"], "qemu-v99.0.1");
+    // TempDir drop removes the tree.
+}
+
+/// Loopback stub returning interleaved streams newest-first by date
+/// (unrelated newest overall), for the grouped human `list` layout.
+fn start_grouping_loopback_api() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let body = serde_json::json!([
+        {
+            "tag_name": "unrelated-v9", "draft": false, "prerelease": false,
+            "published_at": "2026-04-01T00:00:00Z", "assets": []
+        },
+        {
+            "tag_name": "wimlib-v2.0.0", "name": "wimlib 2", "draft": false,
+            "prerelease": true, "published_at": "2026-03-01T00:00:00Z",
+            "assets": [{
+                "name": "wimlib-portable-linux-x86_64-2.0.0.tar.xz",
+                "size": 1048576,
+                "browser_download_url": "http://fixture/dl/wimlib.tar.xz",
+                "digest": format!("sha256:{}", "c".repeat(64))
+            }]
+        },
+        {
+            "tag_name": "qemu-v2.0.0", "name": "QEMU 2", "draft": false,
+            "prerelease": false, "published_at": "2026-02-01T00:00:00Z",
+            "assets": [
+                {
+                    "name": "qemu-b.tar.xz", "size": 2048,
+                    "browser_download_url": "http://fixture/dl/qemu-b.tar.xz",
+                    "digest": format!("sha256:{}", "b".repeat(64))
+                },
+                {
+                    "name": "qemu-a.tar.xz", "size": 512,
+                    "browser_download_url": "http://fixture/dl/qemu-a.tar.xz"
+                }
+            ]
+        },
+        {
+            "tag_name": "drivers-20260101", "draft": true, "prerelease": false,
+            "published_at": "2026-01-01T00:00:00Z",
+            "assets": [{
+                "name": "virtio-win.iso", "size": 1073741824,
+                "browser_download_url": "http://fixture/dl/virtio-win.iso",
+                "digest": format!("sha256:{}", "d".repeat(64))
+            }]
+        }
+    ])
+    .to_string()
+    .into_bytes();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let body = body.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let body = if path.starts_with("/repos/") {
+                    body
+                } else {
+                    b"nope".to_vec()
+                };
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body);
+            });
+        }
+    });
+    base
+}
+
+/// Bare human `list`: releases grouped by stream (qemu, wimlib,
+/// virtio-win, other) regardless of date, each block carrying the
+/// release name and one name-sorted line per asset with SHA-256.
+#[test]
+fn list_human_output_groups_by_stream_with_sha256() {
+    let base = start_grouping_loopback_api();
+    let dir = tempdir();
+    let cache_s = dir.path().join("cache").to_string_lossy().into_owned();
+    let o = run(&[
+        "--api-base-url",
+        &base,
+        "--cache-dir",
+        &cache_s,
+        "--target",
+        "linux-x86_64",
+        "list",
+        "-q",
+    ]);
+    assert_eq!(o.code, 0, "stdout: {} stderr: {}", o.stdout, o.stderr);
+    let pos = |needle: &str| {
+        o.stdout
+            .find(needle)
+            .unwrap_or_else(|| panic!("{needle:?} missing in stdout: {}", o.stdout))
+    };
+    // Group order beats global date order (unrelated-v9 is newest).
+    assert!(pos("qemu (qemu-v*):") < pos("wimlib (wimlib-v*):"));
+    assert!(pos("wimlib (wimlib-v*):") < pos("virtio-win (drivers-*):"));
+    assert!(pos("virtio-win (drivers-*):") < pos("other:"));
+    assert!(pos("other:") < pos("unrelated-v9"));
+    // Release block: tag line, name line, name-sorted asset lines with
+    // SHA-256 (or <none>) and size.
+    assert!(o.stdout.contains(&format!(
+        "qemu-v2.0.0  2026-02-01T00:00:00Z\n  name: QEMU 2\n  qemu-a.tar.xz  sha256:<none>  512 B\n  qemu-b.tar.xz  sha256:{}  2.0 KB",
+        "b".repeat(64)
+    )));
+    assert!(o.stdout.contains(&format!(
+        "wimlib-v2.0.0  2026-03-01T00:00:00Z [prerelease]\n  name: wimlib 2\n  wimlib-portable-linux-x86_64-2.0.0.tar.xz  sha256:{}  1.0 MB",
+        "c".repeat(64)
+    )));
+    assert!(o
+        .stdout
+        .contains("drivers-20260101  2026-01-01T00:00:00Z [draft]"));
+    assert!(o.stdout.contains("  (no assets)"));
+
+    // Generic `gh list` on an arbitrary repo must not apply the
+    // profile stream grouping: flat newest-first order (the stub
+    // returns unrelated, wimlib, qemu, drivers in that order) and
+    // none of the lab-qemu-portable stream headers.
+    let o = run(&[
+        "--api-base-url",
+        &base,
+        "--cache-dir",
+        &cache_s,
+        "--target",
+        "linux-x86_64",
+        "gh",
+        "list",
+        "someowner/somerepo",
+        "-q",
+    ]);
+    assert_eq!(o.code, 0, "stdout: {} stderr: {}", o.stdout, o.stderr);
+    let pos = |needle: &str| {
+        o.stdout
+            .find(needle)
+            .unwrap_or_else(|| panic!("{needle:?} missing in stdout: {}", o.stdout))
+    };
+    assert!(pos("unrelated-v9") < pos("wimlib-v2.0.0"));
+    assert!(pos("wimlib-v2.0.0") < pos("qemu-v2.0.0"));
+    assert!(pos("qemu-v2.0.0") < pos("drivers-20260101"));
+    for header in [
+        "qemu (qemu-v*):",
+        "wimlib (wimlib-v*):",
+        "virtio-win (drivers-*):",
+        "other:",
+    ] {
+        assert!(
+            !o.stdout.contains(header),
+            "gh list leaked stream header {header:?}: {}",
+            o.stdout
+        );
+    }
     // TempDir drop removes the tree.
 }
 

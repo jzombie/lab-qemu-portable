@@ -1007,16 +1007,30 @@ async fn cmd_list(ctx: &Ctx, component: Option<Component>, limit: Option<usize>)
     let (root, _src) = ctx.cache_root()?;
     let client = ctx.client(&root)?;
     let releases = list_live_releases(&client, component).await?;
-    print_releases(ctx, RELEASE_REPO, &releases, limit);
+    print_releases(ctx, RELEASE_REPO, &releases, limit, true);
     Ok(())
 }
 
-/// Shared `list` rendering: `{"repo", "releases": [{tag, name,
-/// published_at, created_at, draft, prerelease, assets: [{name, size,
-/// url, sha256}]}]}` for `--json`, else one line per release
-/// (`<tag> <published_at> (<n> assets) <name> [draft] [prerelease]`).
-/// `limit` truncates after the caller's newest-first sort; `None` = all.
-fn print_releases(ctx: &Ctx, repo: &str, releases: &[Release], limit: Option<usize>) {
+/// Shared `list` rendering:
+/// - `--json`: `{"repo", "releases": [{tag, name, published_at,
+///   created_at, draft, prerelease, assets: [{name, size, url,
+///   sha256}]}]}`
+/// - Human: one block per release, newest first. Profile `list`
+///   (`group_by_stream`) groups blocks by tag stream (qemu,
+///   wimlib, virtio-win, then other; headers only when more than
+///   one group is shown); `gh list` renders one flat group and
+///   never applies the profile stream heuristics.
+/// - Block: tag/date/flags line, optional `name:` line, then one
+///   name-sorted line per asset with its SHA-256 and size.
+/// - `limit` truncates after the caller's newest-first sort,
+///   before grouping; `None` = all.
+fn print_releases(
+    ctx: &Ctx,
+    repo: &str,
+    releases: &[Release],
+    limit: Option<usize>,
+    group_by_stream: bool,
+) {
     let shown: Vec<&Release> = releases.iter().take(limit.unwrap_or(usize::MAX)).collect();
     if ctx.json {
         let v = serde_json::json!({
@@ -1048,33 +1062,76 @@ fn print_releases(ctx: &Ctx, repo: &str, releases: &[Release], limit: Option<usi
         eprintln!("no releases found for {repo}");
         return;
     }
-    for r in &shown {
-        let mut flags = String::new();
-        if r.draft {
-            flags.push_str(" [draft]");
+    // Profile `list` only: stable partition of the newest-first
+    // `shown` list into stream groups (limit already applied, so
+    // `--limit` still means newest overall); order within a group
+    // stays newest first. `gh list` passes `group_by_stream = false`
+    // and renders `shown` flat, in the caller's newest-first order,
+    // with no lab-qemu-portable stream heuristics.
+    let mut groups: Vec<(String, Vec<&Release>)> = Vec::new();
+    if group_by_stream {
+        for comp in Component::all() {
+            let members: Vec<&Release> = shown
+                .iter()
+                .copied()
+                .filter(|r| r.tag_name.starts_with(comp.stream_prefix()))
+                .collect();
+            if !members.is_empty() {
+                groups.push((
+                    format!("{} ({}*)", comp.as_str(), comp.stream_prefix()),
+                    members,
+                ));
+            }
         }
-        if r.prerelease {
-            flags.push_str(" [prerelease]");
+        let other: Vec<&Release> = shown
+            .iter()
+            .copied()
+            .filter(|r| {
+                !Component::all()
+                    .iter()
+                    .any(|c| r.tag_name.starts_with(c.stream_prefix()))
+            })
+            .collect();
+        if !other.is_empty() {
+            groups.push(("other".to_string(), other));
         }
-        let when = r.published_at.as_deref().unwrap_or("-");
-        let name = r.name.as_deref().unwrap_or("");
-        if name.is_empty() {
-            println!(
-                "{} {} ({} assets){}",
-                r.tag_name,
-                when,
-                r.assets.len(),
-                flags
-            );
-        } else {
-            println!(
-                "{} {} ({} assets) {}{}",
-                r.tag_name,
-                when,
-                r.assets.len(),
-                name,
-                flags
-            );
+    } else {
+        groups.push((String::new(), shown.clone()));
+    }
+    let show_headers = groups.len() > 1;
+    for (gi, (label, members)) in groups.iter().enumerate() {
+        if show_headers {
+            if gi > 0 {
+                println!();
+            }
+            println!("{label}:");
+        }
+        for (ri, r) in members.iter().enumerate() {
+            if ri > 0 {
+                println!();
+            }
+            let mut flags = String::new();
+            if r.draft {
+                flags.push_str(" [draft]");
+            }
+            if r.prerelease {
+                flags.push_str(" [prerelease]");
+            }
+            let when = r.published_at.as_deref().unwrap_or("-");
+            println!("{}  {}{}", r.tag_name, when, flags);
+            if let Some(name) = r.name.as_deref().filter(|n| !n.is_empty()) {
+                println!("  name: {name}");
+            }
+            if r.assets.is_empty() {
+                println!("  (no assets)");
+            } else {
+                let mut assets: Vec<_> = r.assets.iter().collect();
+                assets.sort_by(|a, b| a.name.cmp(&b.name));
+                for a in assets {
+                    let sha = a.api_sha256().unwrap_or_else(|| "<none>".to_string());
+                    println!("  {}  sha256:{}  {}", a.name, sha, fmt_size(a.size));
+                }
+            }
         }
     }
 }
@@ -1168,7 +1225,7 @@ async fn cmd_gh(ctx: &Ctx, cmd: GhCommand) -> FResult<()> {
             let (root, _src) = ctx.cache_root()?;
             let client = ctx.client(&root)?;
             let releases = filter_releases(client.list_releases(&repo).await?, None);
-            print_releases(ctx, &repo.full_name(), &releases, limit);
+            print_releases(ctx, &repo.full_name(), &releases, limit, false);
             Ok(())
         }
         GhCommand::Resolve { spec, asset } => {
