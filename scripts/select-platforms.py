@@ -27,8 +27,11 @@ import sys
 # healthy, still-supported apt archive: debian:11 (glibc 2.31) was evaluated
 # first but its bullseye-security pool now 404s (LTS wind-down) and its gcc
 # 10.2 is below QEMU 11's GCC >= 10.4 minimum, so it cannot build or install
-# reliably in CI. Jammy's gcc 11.4, glib 2.72, and python 3.10 all satisfy
-# QEMU 11's build minimums with the stock apt workflow.
+# reliably in CI. Jammy's gcc 11.4 and glib 2.72 satisfy QEMU 11.2's build
+# minimums, but its python 3.10 does not (QEMU 11.2 requires >= 3.12), so
+# scripts/build-python-linux.sh builds a pinned CPython 3.12 from source
+# against the jammy sysroot — build-time only, not shipped — rather than
+# raising the glibc floor with a newer base image.
 DEBIAN = "ubuntu:22.04@sha256:b8b6ee6aa931ecd9d0d952abc34dc0e5f7c6a30c6bb71b079fe399fde0329c02"
 
 # Single source of truth for the Linux glibc floor implied by DEBIAN above.

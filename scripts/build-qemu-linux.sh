@@ -22,20 +22,26 @@ apt-get install -y --no-install-recommends \
   libgnutls28-dev nettle-dev \
   libfdt-dev device-tree-compiler \
   libgmp-dev libidn2-dev libp11-kit-dev libtasn1-6-dev libunistring-dev \
-  zlib1g-dev m4 make meson ninja-build pkgconf python3 python3-venv \
-  python3-pip python3-setuptools python3-wheel python3-tomli \
+  libssl-dev \
+  zlib1g-dev m4 make ninja-build pkgconf python3 \
   tar xz-utils curl patchelf
 # NOTE: m4 is for the pinned nettle source build (asm generation), not QEMU.
-# NOTE: jammy's python is 3.10, which lacks stdlib tomllib (3.11+); QEMU's
-# mkvenv needs the tomli backport to parse pythondeps.toml (bookworm's 3.11
-# didn't). The venv is non-isolated, so a system tomli is visible to it.
-# NOTE: jammy's distro meson (0.61) is older than QEMU's requirement, but
-# QEMU's configure builds its vendored meson (python/wheels/meson-1.11.1)
-# via mkvenv. Belt-and-braces: prefer pip versions when available so any
-# PATH lookup also finds new-enough ones.
-if command -v pip3 >/dev/null 2>&1; then
-  pip3 install --no-cache-dir -U "meson>=1.8" ninja tomli || true
-fi
+# NOTE: libssl-dev is for the pinned CPython source build in
+# scripts/build-python-linux.sh (_ssl for QEMU mkvenv's PyPI fetch).
+# System python3 is the only Python package installed, and only for the
+# package step (fresh shell, plain 3.10-compatible stdlib for
+# scrub-qemu-firmware.py). QEMU itself is configured with the pinned
+# 3.12 interpreter below, whose mkvenv bootstraps the vendored meson —
+# so no distro meson, and no system pip/venv/setuptools/wheel/tomli
+# (3.12's stdlib tomllib parses pythondeps.toml).
+
+# Pinned CPython >= 3.12 for QEMU 11.2+ configure (jammy ships 3.10).
+# Run as a subprocess (not sourced) so its traps/vars stay isolated;
+# it is idempotent, so local re-runs reuse an existing install. Runs
+# with plain gcc, before ccache is wired up.
+PYTHON_PREFIX="${PYTHON_PREFIX:-/opt/qemupython}"
+bash "${SCRIPT_DIR}/build-python-linux.sh" "${PYTHON_PREFIX}"
+QEMU_PYTHON="${PYTHON_PREFIX}/bin/python3"
 
 if command -v ccache >/dev/null 2>&1; then
   export CC="ccache gcc" CXX="ccache g++"
@@ -50,7 +56,8 @@ echo "==> Configuring (${TARGETS_MODE})"
 rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR"
 cd "$BUILD_DIR"
-qemu_configure "$SRC_DIR" --enable-kvm --enable-tcg --enable-virtfs --enable-sdl \
+qemu_configure "$SRC_DIR" --python="${QEMU_PYTHON}" \
+  --enable-kvm --enable-tcg --enable-virtfs --enable-sdl \
   --enable-gnutls --enable-nettle 2>&1 | tee configure.log
 # NOTE: nettle OR gcrypt (meson errors if both are enabled) — nettle here
 # because Ubuntu 22.04 ships nettle 3.7.x with intact headers. macOS/Windows use
