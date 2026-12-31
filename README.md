@@ -116,10 +116,10 @@ The Rust workspace in `crates/` packages this repo's release resolution so
 consumers (`windows-headless`, CI scripts, other tools) don't have to
 re-implement it:
 
-- **[`github-release-resolver`](crates/github-release-resolver/README.md)**:
+- **[`github-release-resolver`](crates/github-release-resolver/)**:
   generic library-only core for resolving, downloading, SHA-256 verifying,
   caching, and safely extracting GitHub release assets.
-- **[`lab-qemu-resolver`](crates/lab-qemu-resolver/README.md)**: profile
+- **[`lab-qemu-resolver`](crates/lab-qemu-resolver/)**: profile
   library + CLI for this repo's three streams (`qemu-v*`, `wimlib-v*`,
   `drivers-*`), with embedded default pins, lockfile support, and a generic
   `gh` passthrough.
