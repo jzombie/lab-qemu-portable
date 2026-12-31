@@ -30,23 +30,23 @@ run. Everything here is equally usable standalone.
 {{ DEFER::DEFER("MARKDOWN::TOC", [{min_level: 2, max_level: 2}]) }}
 ## Downloads
 
+All archives are on the
+[releases page](https://github.com/jzombie/lab-qemu-portable/releases).
+Pick your host:
+
 | Host | Archive | Inside |
 |---|---|---|
-| Windows x86_64 (UCRT64) | `qemu-portable-win-x64-UCRT64-<ver>.zip` | `qemu-system-x86_64.exe` + DLLs at top level, `share/` firmware |
-| Windows ARM64 (CLANGARM64) | `qemu-portable-win-arm64-CLANGARM64-<ver>.zip` | `qemu-system-aarch64.exe` + DLLs at top level, `share/` firmware |
-| Linux x86_64 | `qemu-portable-linux-x86_64-<ver>.tar.xz` | `bin/qemu-system-x86_64`, `bin/qemu-img`, `lib/*.so*`, `share/qemu/` |
-| Linux ARM64 | `qemu-portable-linux-aarch64-<ver>.tar.xz` | `bin/qemu-system-aarch64`, `bin/qemu-img`, `lib/*.so*`, `share/qemu/` |
-| macOS ARM64 (Apple Silicon) | `qemu-portable-macos-arm64-<ver>.tar.gz` | `bin/qemu-system-aarch64`, `bin/qemu-img`, `lib/*.dylib`, `share/qemu/` |
+| Windows x86_64 (UCRT64) | [`qemu-portable-win-x64-UCRT64-<ver>.zip`](https://github.com/jzombie/lab-qemu-portable/releases) | `qemu-system-x86_64.exe` + DLLs at top level, `share/` firmware |
+| Windows ARM64 (CLANGARM64) | [`qemu-portable-win-arm64-CLANGARM64-<ver>.zip`](https://github.com/jzombie/lab-qemu-portable/releases) | `qemu-system-aarch64.exe` + DLLs at top level, `share/` firmware |
+| Linux x86_64 | [`qemu-portable-linux-x86_64-<ver>.tar.xz`](https://github.com/jzombie/lab-qemu-portable/releases) | `bin/qemu-system-x86_64`, `bin/qemu-img`, `lib/*.so*`, `share/qemu/` |
+| Linux ARM64 | [`qemu-portable-linux-aarch64-<ver>.tar.xz`](https://github.com/jzombie/lab-qemu-portable/releases) | `bin/qemu-system-aarch64`, `bin/qemu-img`, `lib/*.so*`, `share/qemu/` |
+| macOS ARM64 (Apple Silicon) | [`qemu-portable-macos-arm64-<ver>.tar.gz`](https://github.com/jzombie/lab-qemu-portable/releases) | `bin/qemu-system-aarch64`, `bin/qemu-img`, `lib/*.dylib`, `share/qemu/` |
 
 QEMU coverage: Linux ships both arches, Windows ships x64 + ARM64, macOS is Apple Silicon-only.
 
 wimlib archives follow the same pattern (`wimlib-portable-<os>-<arch>[-<env>]-<ver>`, the `-<env>` segment on Windows) with `bin/wimlib-imagex`. wimlib covers every host in the table above except Windows ARM64 (Windows x64, Linux x86_64 and aarch64, macOS Apple Silicon); its binary only needs to match the host it runs on.
 
-## Quick start
-
-Download your host's archive from the
-[releases page](https://github.com/jzombie/lab-qemu-portable/releases)
-(see [Downloads](#downloads) above), then:
+Extract and run your host's archive:
 
 ### Windows (PowerShell, no admin, no installer)
 
@@ -102,7 +102,7 @@ Per-OS notes:
 
 - **Linux:** Ubuntu 22.04 container build (glibc 2.35 floor); runs on Ubuntu 22.04+ / Debian 12+. Self-contained: `lib/` bundled via `$ORIGIN` RPATH, no `apt install` needed (host glibc >= 2.35 only).
 - **macOS:** use `-accel hvf` with `qemu-system-aarch64`. Adhoc-signed: browser-downloaded tarballs carry a quarantine flag, clear it with `xattr -cr qemu-portable` (a `curl`/`wget` download has none).
-- **Windows:** exes + DLLs at folder top level (see [Quick start](#quick-start) above).
+- **Windows:** exes + DLLs at folder top level.
 
 ## Resolver crates (Rust)
 
@@ -110,12 +110,13 @@ The Rust workspace in `crates/` packages this repo's release resolution so
 consumers (`windows-headless`, CI scripts, other tools) don't have to
 re-implement it:
 
-- **`github-release-resolver`**: generic library-only core for resolving,
-  downloading, SHA-256 verifying, caching, and safely extracting GitHub
-  release assets.
-- **`lab-qemu-resolver`**: profile library + CLI for this repo's three
-  streams (`qemu-v*`, `wimlib-v*`, `drivers-*`), with embedded default pins,
-  lockfile support, and a generic `gh` passthrough.
+- **[`github-release-resolver`](crates/github-release-resolver/README.md)**:
+  generic library-only core for resolving, downloading, SHA-256 verifying,
+  caching, and safely extracting GitHub release assets.
+- **[`lab-qemu-resolver`](crates/lab-qemu-resolver/README.md)**: profile
+  library + CLI for this repo's three streams (`qemu-v*`, `wimlib-v*`,
+  `drivers-*`), with embedded default pins, lockfile support, and a generic
+  `gh` passthrough.
 
 Downloads are verified against SHA-256 before extraction, cached atomically
 under the OS cache directory (or `--cache-dir`), and fail closed on mismatch.
