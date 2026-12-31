@@ -26,6 +26,8 @@ if [[ -d "$DEPS_PREFIX/lib" ]]; then
 fi
 
 python3 "${SCRIPT_DIR}/scrub-qemu-firmware.py" "${ROOT}/share/qemu"
+# QEMU 11.2 dropped edk2-i386-vars.fd; carry the template (ensure-edk2-i386-vars.py).
+python3 "${SCRIPT_DIR}/ensure-edk2-i386-vars.py" "${ROOT}/share/qemu"
 
 # Portable folder layout: dist/qemu-portable/{bin,lib,share,etc}
 OUT="$PWD/qemu-portable"
