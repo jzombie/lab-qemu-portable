@@ -31,7 +31,6 @@ run. Everything here is equally usable standalone.
 - [Resolver crates (Rust)](#resolver-crates-rust)
 - [CI building (maintainers)](#ci-building-maintainers)
 - [Repo layout](#repo-layout)
-- [Resolver CLI](#resolver-cli)
 - [License](#license)
 
 ## Downloads
@@ -129,38 +128,7 @@ under the OS cache directory (or `--cache-dir`), and fail closed on mismatch.
 See [`crates/lab-qemu-resolver/README.md`](crates/lab-qemu-resolver/README.md)
 for pinning, lockfile precedence, and exit codes.
 
-## CI building (maintainers)
-
-Actions → **build-qemu-portable** (or **build-wimlib-portable**) → Run workflow:
-
-- `qemu_version` / `wimlib_version`: `auto` (latest stable) or pin `X.Y.Z`.
-- `targets` (QEMU only): `native` (host-arch emulator, default) | `both` (+ foreign-arch via TCG) | `all` (every softmmu target).
-- `platforms`: `all` or subset (`win-x64,win-arm64,linux-x64,linux-arm64,macos-arm64`).
-- `force`: republish an existing version (e.g. toolchain rebuild).
-
-A release publishes on full-matrix runs: new upstream versions, `force` runs, and any push to `main` touching the pipeline (a push run means pipeline files changed, so the binaries are new). PRs and no-change schedules build for validation (artifacts only). Every artifact ships a `BUILD-INFO-*.txt` provenance record and `SHA256SUMS.txt`. Releases are never overwritten: new versions take `qemu-vX.Y.Z`, rebuilds take `qemu-vX.Y.Z-<run_number>` with the squash-merged commit message as notes.
-
-## Repo layout
-
-```
-.github/workflows/build-qemu.yml    # QEMU: resolve -> 5-platform matrix -> release
-.github/workflows/build-wimlib.yml  # wimlib: same shape, own tags/artifacts (never triggers QEMU)
-.github/workflows/mirror-drivers.yml # weekly verified virtio-win ISO mirror (drivers-* tags)
-config/qemu/hvf-entitlements.plist  # macOS hypervisor entitlement for re-signing
-scripts/resolve-qemu.sh / resolve-wimlib.sh  # pick latest (or pinned) upstream version + download tarball
-scripts/build-qemu-{common,linux,macos,windows}.sh  # QEMU per-OS builds (split: apt vs brew vs MSYS2)
-scripts/build-wimlib.sh             # wimlib single-file build (all legs in one script)
-scripts/package-qemu-{linux,macos,windows}.sh / package-wimlib.sh  # portable trees: so/dylib/DLL bundling, path rewrite, re-sign
-scripts/smoke-qemu.sh / smoke-wimlib.sh  # version/accel/firmware/boot checks per build
-scripts/scrub-qemu-firmware.py      # make firmware descriptors location-independent
-scripts/mirror-virtio.sh            # rsync virtio-win ISO + ISO-magic/sha256 verify
-Cargo.toml / Cargo.lock             # virtual Rust workspace (resolver crates)
-crates/github-release-resolver/     # generic GitHub-release resolver library
-crates/lab-qemu-resolver/           # lab-qemu profile library + CLI (src/cli.rs; src/main.rs thin wrapper)
-.github/workflows/rust-ci.yml       # path-filtered Rust fmt/clippy/test (3 OSes)
-```
-
-## Resolver CLI
+### Resolver CLI
 
 `lab-qemu-resolver` fetches the builds above
 with SHA-256 verification. No lockfile setup needed: default pins are
@@ -261,6 +229,37 @@ See [`crates/lab-qemu-resolver/README.md`](crates/lab-qemu-resolver/README.md)
 for full usage and
 [`crates/github-release-resolver/README.md`](crates/github-release-resolver/README.md)
 for the underlying library.
+
+## CI building (maintainers)
+
+Actions → **build-qemu-portable** (or **build-wimlib-portable**) → Run workflow:
+
+- `qemu_version` / `wimlib_version`: `auto` (latest stable) or pin `X.Y.Z`.
+- `targets` (QEMU only): `native` (host-arch emulator, default) | `both` (+ foreign-arch via TCG) | `all` (every softmmu target).
+- `platforms`: `all` or subset (`win-x64,win-arm64,linux-x64,linux-arm64,macos-arm64`).
+- `force`: republish an existing version (e.g. toolchain rebuild).
+
+A release publishes on full-matrix runs: new upstream versions, `force` runs, and any push to `main` touching the pipeline (a push run means pipeline files changed, so the binaries are new). PRs and no-change schedules build for validation (artifacts only). Every artifact ships a `BUILD-INFO-*.txt` provenance record and `SHA256SUMS.txt`. Releases are never overwritten: new versions take `qemu-vX.Y.Z`, rebuilds take `qemu-vX.Y.Z-<run_number>` with the squash-merged commit message as notes.
+
+## Repo layout
+
+```
+.github/workflows/build-qemu.yml    # QEMU: resolve -> 5-platform matrix -> release
+.github/workflows/build-wimlib.yml  # wimlib: same shape, own tags/artifacts (never triggers QEMU)
+.github/workflows/mirror-drivers.yml # weekly verified virtio-win ISO mirror (drivers-* tags)
+config/qemu/hvf-entitlements.plist  # macOS hypervisor entitlement for re-signing
+scripts/resolve-qemu.sh / resolve-wimlib.sh  # pick latest (or pinned) upstream version + download tarball
+scripts/build-qemu-{common,linux,macos,windows}.sh  # QEMU per-OS builds (split: apt vs brew vs MSYS2)
+scripts/build-wimlib.sh             # wimlib single-file build (all legs in one script)
+scripts/package-qemu-{linux,macos,windows}.sh / package-wimlib.sh  # portable trees: so/dylib/DLL bundling, path rewrite, re-sign
+scripts/smoke-qemu.sh / smoke-wimlib.sh  # version/accel/firmware/boot checks per build
+scripts/scrub-qemu-firmware.py      # make firmware descriptors location-independent
+scripts/mirror-virtio.sh            # rsync virtio-win ISO + ISO-magic/sha256 verify
+Cargo.toml / Cargo.lock             # virtual Rust workspace (resolver crates)
+crates/github-release-resolver/     # generic GitHub-release resolver library
+crates/lab-qemu-resolver/           # lab-qemu profile library + CLI (src/cli.rs; src/main.rs thin wrapper)
+.github/workflows/rust-ci.yml       # path-filtered Rust fmt/clippy/test (3 OSes)
+```
 
 ## License
 

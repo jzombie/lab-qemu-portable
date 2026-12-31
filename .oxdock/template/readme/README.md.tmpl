@@ -123,6 +123,29 @@ under the OS cache directory (or `--cache-dir`), and fail closed on mismatch.
 See [`crates/lab-qemu-resolver/README.md`](crates/lab-qemu-resolver/README.md)
 for pinning, lockfile precedence, and exit codes.
 
+### Resolver CLI
+
+`lab-qemu-resolver` fetches the builds above
+with SHA-256 verification. No lockfile setup needed: default pins are
+embedded, and all state lives in the cache root:
+
+```bash
+cargo install lab-qemu-resolver --version {{ $global.lab_qemu_resolver.version }}
+```
+
+Commands (generated from the binary by the pre-render hook, which
+captures `cargo run -p lab-qemu-resolver -- --help`, never hand-edited):
+
+```text
+{{ $files.generated.cli_help }}
+```
+
+It also fetches arbitrary GitHub releases (`gh fetch owner/repo@ref asset`).
+See [`crates/lab-qemu-resolver/README.md`](crates/lab-qemu-resolver/README.md)
+for full usage and
+[`crates/github-release-resolver/README.md`](crates/github-release-resolver/README.md)
+for the underlying library.
+
 ## CI building (maintainers)
 
 Actions → **build-qemu-portable** (or **build-wimlib-portable**) → Run workflow:
@@ -153,28 +176,5 @@ crates/github-release-resolver/     # generic GitHub-release resolver library
 crates/lab-qemu-resolver/           # lab-qemu profile library + CLI (src/cli.rs; src/main.rs thin wrapper)
 .github/workflows/rust-ci.yml       # path-filtered Rust fmt/clippy/test (3 OSes)
 ```
-
-## Resolver CLI
-
-`lab-qemu-resolver` fetches the builds above
-with SHA-256 verification. No lockfile setup needed: default pins are
-embedded, and all state lives in the cache root:
-
-```bash
-cargo install lab-qemu-resolver --version {{ $global.lab_qemu_resolver.version }}
-```
-
-Commands (generated from the binary by the pre-render hook, which
-captures `cargo run -p lab-qemu-resolver -- --help`, never hand-edited):
-
-```text
-{{ $files.generated.cli_help }}
-```
-
-It also fetches arbitrary GitHub releases (`gh fetch owner/repo@ref asset`).
-See [`crates/lab-qemu-resolver/README.md`](crates/lab-qemu-resolver/README.md)
-for full usage and
-[`crates/github-release-resolver/README.md`](crates/github-release-resolver/README.md)
-for the underlying library.
 
 {{ $files.shared.footer }}
