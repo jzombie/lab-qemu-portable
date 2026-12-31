@@ -1,7 +1,7 @@
 # github-release-resolver
 
 Lockfile-first GitHub Release resolver: resolve, download, SHA-256
-verify, cache, and safely extract release assets. Library only — build
+verify, cache, and safely extract release assets. Library only: build
 your own CLI on top (see
 [`lab-qemu-resolver`](https://crates.io/crates/lab-qemu-resolver) for a
 complete example with lockfile pinning and a `gh` passthrough).

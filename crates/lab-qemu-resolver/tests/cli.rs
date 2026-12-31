@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_lab-qemu")
+    env!("CARGO_BIN_EXE_lab-qemu-resolver")
 }
 
 fn tempdir() -> tempfile::TempDir {
@@ -101,7 +101,7 @@ fn run(args: &[&str]) -> Out {
 fn help_lists_profile_and_gh_commands() {
     let o = run(&["--help"]);
     assert_eq!(o.code, 0, "{}", o.stderr);
-    for needle in ["resolve", "fetch", "verify", "lock", "paths", "gh"] {
+    for needle in ["resolve", "fetch", "verify", "lock", "paths", "list", "gh"] {
         assert!(
             o.stdout.contains(needle),
             "help missing {needle}:\n{}",
@@ -307,6 +307,79 @@ fn live_resolve_pin_via_loopback_exercises_ctx_client() {
     // exists under the explicit --cache-dir.
     assert!(cache.join("reqwest-drive/cache_storage.bin").is_file());
     assert!(cache.join("reqwest-drive/cache_storage.bin.lock").is_file());
+    // TempDir drop removes the tree.
+}
+
+/// `list` (alias `releases`) enumerates live releases newest-first
+/// with the stable --json shape, filters by component stream, and
+/// rejects `--locked` (listing is inherently an API call). `gh list`
+/// does the same for an arbitrary repo.
+#[test]
+fn list_releases_via_loopback() {
+    let base = start_loopback_api();
+    let dir = tempdir();
+    let cache_s = dir.path().join("cache").to_string_lossy().into_owned();
+    let globals: &[&str] = &[
+        "--api-base-url",
+        &base,
+        "--cache-dir",
+        &cache_s,
+        "--target",
+        "linux-x86_64",
+    ];
+
+    let mut args: Vec<&str> = globals.to_vec();
+    args.extend(["list", "qemu", "--json", "-q"]);
+    let o = run(&args);
+    assert_eq!(o.code, 0, "stdout: {} stderr: {}", o.stdout, o.stderr);
+    let v: serde_json::Value = serde_json::from_str(&o.stdout).unwrap();
+    assert_eq!(v["repo"], "jzombie/lab-qemu-portable");
+    let releases = v["releases"].as_array().unwrap();
+    assert_eq!(releases.len(), 1);
+    assert_eq!(releases[0]["tag"], "qemu-v99.0.1");
+    assert_eq!(releases[0]["published_at"], "2026-01-01T00:00:00Z");
+    assert_eq!(releases[0]["draft"], false);
+    assert_eq!(releases[0]["prerelease"], false);
+    assert_eq!(
+        releases[0]["assets"][0]["name"],
+        "qemu-portable-linux-x86_64-99.0.1.tar.xz"
+    );
+    assert_eq!(releases[0]["assets"][0]["sha256"], "a".repeat(64));
+
+    // Stream filter: the qemu release does not match wimlib-v*.
+    let mut args: Vec<&str> = globals.to_vec();
+    args.extend(["list", "wimlib", "--json", "-q"]);
+    let o = run(&args);
+    assert_eq!(o.code, 0, "stdout: {} stderr: {}", o.stdout, o.stderr);
+    let v: serde_json::Value = serde_json::from_str(&o.stdout).unwrap();
+    assert_eq!(v["releases"].as_array().unwrap().len(), 0);
+
+    // Alias + plain-text rendering.
+    let mut args: Vec<&str> = globals.to_vec();
+    args.extend(["releases", "qemu", "-q"]);
+    let o = run(&args);
+    assert_eq!(o.code, 0, "stdout: {} stderr: {}", o.stdout, o.stderr);
+    assert!(
+        o.stdout
+            .contains("qemu-v99.0.1 2026-01-01T00:00:00Z (1 assets)"),
+        "stdout: {}",
+        o.stdout
+    );
+
+    // --locked contradicts a live listing: usage exit 2.
+    let mut args: Vec<&str> = globals.to_vec();
+    args.extend(["list", "qemu", "--locked", "-q"]);
+    let o = run(&args);
+    assert_eq!(o.code, 2, "stdout: {} stderr: {}", o.stdout, o.stderr);
+
+    // Generic passthrough.
+    let mut args: Vec<&str> = globals.to_vec();
+    args.extend(["gh", "list", "someowner/somerepo", "--json", "-q"]);
+    let o = run(&args);
+    assert_eq!(o.code, 0, "stdout: {} stderr: {}", o.stdout, o.stderr);
+    let v: serde_json::Value = serde_json::from_str(&o.stdout).unwrap();
+    assert_eq!(v["repo"], "someowner/somerepo");
+    assert_eq!(v["releases"][0]["tag"], "qemu-v99.0.1");
     // TempDir drop removes the tree.
 }
 

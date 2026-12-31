@@ -1,29 +1,31 @@
-//! `lab-qemu-resolver` CLI: profile commands for the lab-qemu-portable
-//! streams (`resolve`, `fetch`, `verify`, `lock`, `paths`) plus a generic
-//! `gh` passthrough for sideloading any GitHub release asset with the
-//! same machinery.
+//! CLI implementation for the `lab-qemu-resolver` binary: profile
+//! commands for the lab-qemu-portable streams (`resolve`, `fetch`,
+//! `verify`, `lock`, `paths`, `list`) plus a generic `gh` passthrough
+//! for sideloading any GitHub release asset with the same machinery.
+//! `src/main.rs` is a thin wrapper that only calls [`run`].
 //!
 //! Exit codes: `0` ok, `2` usage, `3` resolution, `4` download,
 //! `5` verification, `6` extraction, `7` io/cache.
 
+use crate::{
+    announce_cache, asset_pattern, component_tag, dest_dir, fetch_live, fetch_locked,
+    filter_releases, gh_dest_dir, gh_locked_artifact, gh_resolve, glibc_preflight,
+    list_live_releases, locate_in_dest, locate_paths, locked_entry, parse_gh_spec,
+    resolve_cache_root, resolve_live, update_lock, verify_cached_artifact_at, verify_locked,
+    Component, HostTarget, LocatedPaths, LockEntry, Lockfile, VerifyCheck, VerifyReport,
+    LOCKFILE_NAME, RELEASE_REPO,
+};
 use cache_manager::CacheRoot;
 use clap::{Parser, Subcommand};
 use github_release_resolver::{
-    ensure_cached, AssetSelector, EnsureRequest, Error, ErrorKind, GithubClient,
-};
-use lab_qemu_resolver::{
-    announce_cache, asset_pattern, component_tag, dest_dir, fetch_live, fetch_locked, gh_dest_dir,
-    gh_locked_artifact, gh_resolve, glibc_preflight, locate_in_dest, locate_paths, locked_entry,
-    parse_gh_spec, resolve_cache_root, resolve_live, update_lock, verify_cached_artifact_at,
-    verify_locked, Component, HostTarget, LocatedPaths, LockEntry, Lockfile, VerifyCheck,
-    VerifyReport, LOCKFILE_NAME, RELEASE_REPO,
+    ensure_cached, AssetSelector, EnsureRequest, Error, ErrorKind, GithubClient, Release, Repo,
 };
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
 #[derive(Parser, Debug)]
-#[command(name = "lab-qemu", version, about = "lab-qemu-portable resolver (QEMU / wimlib / virtio-win), lockfile-first, plus a generic `gh` passthrough", long_about = None, after_help = "Examples:\n  lab-qemu fetch                  # qemu per embedded/local lock (zero API calls)\n  lab-qemu paths qemu --json      # locate cached qemu binaries\n  lab-qemu fetch --all            # + wimlib and virtio-win.iso\n  lab-qemu paths --json           # locate every cached binary\n  lab-qemu gh fetch owner/repo@tag asset.zip\n\nWith no <cache>/lab-qemu.lock.json, the embedded tested pins are used; `lab-qemu lock --update` writes your own pins there.")]
+#[command(version, about)]
 struct Cli {
     /// Machine-readable JSON on stdout (progress/errors stay on stderr).
     #[arg(long, global = true)]
@@ -113,6 +115,18 @@ enum Command {
         #[arg(long)]
         pin: Option<String>,
     },
+    /// List releases live from GitHub, newest first. No download.
+    /// With a component, only that stream is shown.
+    #[command(alias = "releases")]
+    List {
+        /// Component: qemu | wimlib | virtio-win (default: all streams).
+        component: Option<String>,
+        #[arg(long = "component")]
+        component_flag: Option<String>,
+        /// Show at most N newest releases (default: all).
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
+    },
     /// Generic GitHub passthrough (any repo, same machinery).
     Gh {
         #[command(subcommand)]
@@ -122,6 +136,15 @@ enum Command {
 
 #[derive(Subcommand, Debug)]
 enum GhCommand {
+    /// List releases of `owner/repo` live, newest first. No download.
+    #[command(alias = "releases")]
+    List {
+        /// e.g. jzombie/lab-qemu-portable
+        repo: String,
+        /// Show at most N newest releases (default: all).
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
+    },
     /// Resolve `owner/repo@<ref>` with an asset pattern.
     Resolve {
         /// e.g. PowerShell/Win32-OpenSSH@10.0.0.0p2-Preview
@@ -422,12 +445,6 @@ impl Ctx {
         let (root, _src) = self.cache_root()?;
         self.load_lock(&root)
     }
-    /// Locked is explicit, or implicit whenever no live pin was given:
-    /// with no local lockfile the embedded tested pins apply, so a
-    /// lock is always available by default.
-    fn locked_effective(&self, pin_given: bool) -> bool {
-        self.locked || !pin_given
-    }
 }
 
 // Lockfile writes (`gh fetch` recording, `lock --update`) rely on
@@ -491,11 +508,12 @@ fn artifact_json(
     })
 }
 
-#[tokio::main(flavor = "multi_thread")]
-async fn main() -> ExitCode {
+/// Binary entry point (called by the thin `src/main.rs` wrapper):
+/// parse arguments, dispatch, and map failures to exit codes.
+pub async fn run() -> ExitCode {
     let cli = Cli::parse();
     let json = cli.json;
-    match run(cli).await {
+    match dispatch(cli).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(f) => {
             let code = f.exit_code();
@@ -514,7 +532,7 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run(cli: Cli) -> FResult<()> {
+async fn dispatch(cli: Cli) -> FResult<()> {
     let target = match &cli.target {
         Some(t) => HostTarget::parse(t)?,
         None => HostTarget::host()?,
@@ -590,6 +608,11 @@ async fn run(cli: Cli) -> FResult<()> {
             component,
             component_flag,
         } => cmd_paths(&ctx, merge_component(component, component_flag)?).await,
+        Command::List {
+            component,
+            component_flag,
+            limit,
+        } => cmd_list(&ctx, merge_component(component, component_flag)?, limit).await,
         Command::Gh { cmd } => cmd_gh(&ctx, cmd).await,
     }
 }
@@ -621,7 +644,7 @@ async fn cmd_resolve(ctx: &Ctx, component: Option<Component>, pin: Option<String
                     );
                 }
                 Ok(())
-            } else if ctx.locked_effective(false) {
+            } else {
                 let lock = ctx.load_lock_offline()?;
                 let locked = locked_entry(&lock, comp, ctx.target)?;
                 let v = serde_json::json!({
@@ -638,20 +661,11 @@ async fn cmd_resolve(ctx: &Ctx, component: Option<Component>, pin: Option<String
                     println!("  sha256: {}", v["sha256"]);
                 }
                 Ok(())
-            } else {
-                Err(usage(
-                    "resolve needs --pin <pin>, or a lockfile for locked resolution",
-                ))
             }
         }
         None => {
             if pin.is_some() {
                 return Err(usage("--pin needs a component"));
-            }
-            if !ctx.locked_effective(false) {
-                return Err(usage(
-                    "resolve (all components) needs a lockfile; pass a component and --pin for a live lookup",
-                ));
             }
             let lock = ctx.load_lock_offline()?;
             let mut artifacts = Vec::new();
@@ -704,7 +718,7 @@ async fn cmd_fetch(
             })
             .await?,
         ]
-    } else if ctx.locked_effective(false) {
+    } else {
         let lock = ctx.load_lock(&root)?;
         // Bare fetch defaults to qemu only (~35 MB); --all pulls wimlib
         // and the 877 MB virtio-win.iso too.
@@ -718,11 +732,6 @@ async fn cmd_fetch(
             progress.add(d, t)
         })
         .await?
-    } else {
-        return Err(Error::resolution(
-            "no lockfile found for a locked fetch; pass --pin <pin> for a live fetch or create one with `lock --update`",
-        )
-        .into());
     };
     progress.finish();
     // Post-fetch assertion: every fetched component's binaries must
@@ -986,6 +995,90 @@ async fn cmd_lock(
     Ok(())
 }
 
+/// `list`: live release listing (the one profile command that always
+/// needs the API). `--locked` is meaningless here — locked resolution
+/// reads pins, it never enumerates releases — so reject it as usage.
+async fn cmd_list(ctx: &Ctx, component: Option<Component>, limit: Option<usize>) -> FResult<()> {
+    if ctx.locked {
+        return Err(usage(
+            "--locked cannot be combined with list: listing releases requires the GitHub API",
+        ));
+    }
+    let (root, _src) = ctx.cache_root()?;
+    let client = ctx.client(&root)?;
+    let releases = list_live_releases(&client, component).await?;
+    print_releases(ctx, RELEASE_REPO, &releases, limit);
+    Ok(())
+}
+
+/// Shared `list` rendering: `{"repo", "releases": [{tag, name,
+/// published_at, created_at, draft, prerelease, assets: [{name, size,
+/// url, sha256}]}]}` for `--json`, else one line per release
+/// (`<tag> <published_at> (<n> assets) <name> [draft] [prerelease]`).
+/// `limit` truncates after the caller's newest-first sort; `None` = all.
+fn print_releases(ctx: &Ctx, repo: &str, releases: &[Release], limit: Option<usize>) {
+    let shown: Vec<&Release> = releases.iter().take(limit.unwrap_or(usize::MAX)).collect();
+    if ctx.json {
+        let v = serde_json::json!({
+            "repo": repo,
+            "releases": shown
+                .iter()
+                .map(|r| {
+                    serde_json::json!({
+                        "tag": r.tag_name,
+                        "name": r.name,
+                        "published_at": r.published_at,
+                        "created_at": r.created_at,
+                        "draft": r.draft,
+                        "prerelease": r.prerelease,
+                        "assets": r.assets.iter().map(|a| serde_json::json!({
+                            "name": a.name,
+                            "size": a.size,
+                            "url": a.browser_download_url,
+                            "sha256": a.api_sha256(),
+                        })).collect::<Vec<_>>(),
+                    })
+                })
+                .collect::<Vec<_>>(),
+        });
+        print_json(ctx, &v);
+        return;
+    }
+    if shown.is_empty() {
+        eprintln!("no releases found for {repo}");
+        return;
+    }
+    for r in &shown {
+        let mut flags = String::new();
+        if r.draft {
+            flags.push_str(" [draft]");
+        }
+        if r.prerelease {
+            flags.push_str(" [prerelease]");
+        }
+        let when = r.published_at.as_deref().unwrap_or("-");
+        let name = r.name.as_deref().unwrap_or("");
+        if name.is_empty() {
+            println!(
+                "{} {} ({} assets){}",
+                r.tag_name,
+                when,
+                r.assets.len(),
+                flags
+            );
+        } else {
+            println!(
+                "{} {} ({} assets) {}{}",
+                r.tag_name,
+                when,
+                r.assets.len(),
+                name,
+                flags
+            );
+        }
+    }
+}
+
 async fn cmd_paths(ctx: &Ctx, component: Option<Component>) -> FResult<()> {
     let (root, _src) = ctx.cache_root()?;
     // Local lock only: with the embedded lock, tag-scoped lookup would
@@ -1049,11 +1142,11 @@ async fn cmd_paths(ctx: &Ctx, component: Option<Component>) -> FResult<()> {
         // actually closes the gap: `--all` when wimlib/virtio-win are
         // among the missing, the single component otherwise.
         let hint = match component {
-            Some(c) => format!("lab-qemu fetch {}", c.as_str()),
+            Some(c) => format!("lab-qemu-resolver fetch {}", c.as_str()),
             None if missing.contains(&"wimlib_imagex") || missing.contains(&"virtio_iso") => {
-                "lab-qemu fetch --all".to_string()
+                "lab-qemu-resolver fetch --all".to_string()
             }
-            None => "lab-qemu fetch".to_string(),
+            None => "lab-qemu-resolver fetch".to_string(),
         };
         Err(Error::io(format!(
             "cached binaries missing: {} (run `{hint}`)",
@@ -1065,6 +1158,19 @@ async fn cmd_paths(ctx: &Ctx, component: Option<Component>) -> FResult<()> {
 
 async fn cmd_gh(ctx: &Ctx, cmd: GhCommand) -> FResult<()> {
     match cmd {
+        GhCommand::List { repo, limit } => {
+            if ctx.locked {
+                return Err(usage(
+                    "--locked cannot be combined with gh list: listing releases requires the GitHub API",
+                ));
+            }
+            let repo = Repo::parse(&repo)?;
+            let (root, _src) = ctx.cache_root()?;
+            let client = ctx.client(&root)?;
+            let releases = filter_releases(client.list_releases(&repo).await?, None);
+            print_releases(ctx, &repo.full_name(), &releases, limit);
+            Ok(())
+        }
         GhCommand::Resolve { spec, asset } => {
             let Some(asset) = asset else {
                 return Err(usage("gh resolve needs --asset <pattern>"));
@@ -1248,7 +1354,7 @@ fn gh_record_conflict(
         return match component_tag(lock, component) {
             Ok(pinned) if pinned == artifact.tag => None,
             Ok(pinned) => Some(format!(
-                "refusing to record {}@{} ({}) in the lockfile: it matches the {} stream already pinned at {}; use `lab-qemu lock --update {}` to change profile pins",
+                "refusing to record {}@{} ({}) in the lockfile: it matches the {} stream already pinned at {}; use `lab-qemu-resolver lock --update {}` to change profile pins",
                 artifact.repo,
                 artifact.tag,
                 artifact.asset,
@@ -1262,7 +1368,7 @@ fn gh_record_conflict(
                 });
                 if has_stream_entries {
                     Some(format!(
-                        "refusing to record {}@{} ({}) in the lockfile: the {} stream already has entries at differing tags; use `lab-qemu lock --update {}` to repair profile pins",
+                        "refusing to record {}@{} ({}) in the lockfile: the {} stream already has entries at differing tags; use `lab-qemu-resolver lock --update {}` to repair profile pins",
                         artifact.repo,
                         artifact.tag,
                         artifact.asset,

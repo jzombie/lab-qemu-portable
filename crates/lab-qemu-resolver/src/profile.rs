@@ -8,7 +8,7 @@ use crate::targets::{asset_pattern, Component, HostTarget, RELEASE_REPO};
 use cache_manager::CacheRoot;
 use github_release_resolver::{
     ensure_cached, sha256_file_async, Artifact, AssetSelector, EnsureRequest, Error, GithubClient,
-    LockEntry, Lockfile, Ref, Repo, Result,
+    LockEntry, Lockfile, Ref, Release, Repo, Result,
 };
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -130,6 +130,40 @@ pub async fn resolve_live(
         }
     }
     Ok((release, artifact))
+}
+
+/// List this repo's releases live (one API listing, no download),
+/// optionally narrowed to one component's tag stream, newest first.
+pub async fn list_live_releases(
+    client: &GithubClient,
+    component: Option<Component>,
+) -> Result<Vec<Release>> {
+    let releases = client.list_releases(&release_repo()?).await?;
+    Ok(filter_releases(releases, component))
+}
+
+/// Filter a fetched release list to one component's stream (`None` =
+/// every stream) and sort newest first (published, then created, then
+/// tag). Pure, so the CLI's `list` ordering is unit-testable offline.
+/// Drafts/prereleases are kept (callers mark them); resolution paths
+/// still exclude them as before.
+pub fn filter_releases(mut releases: Vec<Release>, component: Option<Component>) -> Vec<Release> {
+    if let Some(component) = component {
+        releases.retain(|r| r.tag_name.starts_with(component.stream_prefix()));
+    }
+    releases.sort_by(|a, b| {
+        (
+            b.published_at.as_deref().unwrap_or(""),
+            b.created_at.as_deref().unwrap_or(""),
+            b.tag_name.as_str(),
+        )
+            .cmp(&(
+                a.published_at.as_deref().unwrap_or(""),
+                a.created_at.as_deref().unwrap_or(""),
+                a.tag_name.as_str(),
+            ))
+    });
+    releases
 }
 
 // ---------------------------------------------------------------------------
@@ -911,6 +945,20 @@ pub fn parse_gh_spec(spec: &str) -> Result<(Repo, String)> {
     Ok((Repo::parse(repo_part)?, ref_part.to_string()))
 }
 
+/// Ref for a bare `gh` ref string given an already-fetched release
+/// list: `latest`, else exact tag when it exists in the list, else
+/// series prefix.
+fn gh_ref_from_releases(releases: &[Release], ref_str: &str) -> Ref {
+    if ref_str == "latest" {
+        return Ref::Latest;
+    }
+    if releases.iter().any(|r| !r.draft && r.tag_name == ref_str) {
+        Ref::Exact(ref_str.to_string())
+    } else {
+        Ref::LatestByPrefix(ref_str.to_string())
+    }
+}
+
 /// Ref for a bare `gh` ref string: `latest`, else exact tag when it
 /// exists in the list, else series prefix.
 pub async fn gh_resolve_ref(client: &GithubClient, repo: &Repo, ref_str: &str) -> Result<Ref> {
@@ -918,11 +966,7 @@ pub async fn gh_resolve_ref(client: &GithubClient, repo: &Repo, ref_str: &str) -
         return Ok(Ref::Latest);
     }
     let releases = client.list_releases(repo).await?;
-    if releases.iter().any(|r| !r.draft && r.tag_name == ref_str) {
-        Ok(Ref::Exact(ref_str.to_string()))
-    } else {
-        Ok(Ref::LatestByPrefix(ref_str.to_string()))
-    }
+    Ok(gh_ref_from_releases(&releases, ref_str))
 }
 
 pub struct GhResolved {
@@ -937,8 +981,11 @@ pub async fn gh_resolve(
     ref_str: &str,
     selector: &AssetSelector,
 ) -> Result<GhResolved> {
-    let rref = gh_resolve_ref(client, repo, ref_str).await?;
-    let (release, artifact) = client.resolve_release(repo, &rref, selector).await?;
+    let releases = client.list_releases(repo).await?;
+    let rref = gh_ref_from_releases(&releases, ref_str);
+    let (release, artifact) = client
+        .resolve_from(&releases, repo, &rref, selector)
+        .await?;
     Ok(GhResolved { release, artifact })
 }
 
@@ -995,6 +1042,35 @@ mod tests {
             interpret_pin(Component::Qemu, "exact:qemu-v11.1.4"),
             PinSpec::Exact("qemu-v11.1.4".into())
         );
+    }
+
+    #[test]
+    fn filter_releases_by_stream_newest_first() {
+        fn rel(tag: &str, published: &str) -> Release {
+            Release {
+                tag_name: tag.to_string(),
+                name: None,
+                draft: false,
+                prerelease: false,
+                published_at: Some(published.to_string()),
+                created_at: None,
+                assets: vec![],
+            }
+        }
+        let releases = vec![
+            rel("qemu-v11.1.3", "2026-01-01T00:00:00Z"),
+            rel("drivers-20261228", "2026-03-01T00:00:00Z"),
+            rel("qemu-v11.1.4-77", "2026-02-01T00:00:00Z"),
+            rel("unrelated-v1", "2026-04-01T00:00:00Z"),
+        ];
+        let qemu = filter_releases(releases.clone(), Some(Component::Qemu));
+        assert_eq!(
+            qemu.iter().map(|r| r.tag_name.as_str()).collect::<Vec<_>>(),
+            ["qemu-v11.1.4-77", "qemu-v11.1.3"]
+        );
+        let all = filter_releases(releases, None);
+        assert_eq!(all[0].tag_name, "unrelated-v1", "newest first, unfiltered");
+        assert_eq!(all.len(), 4);
     }
 
     #[test]

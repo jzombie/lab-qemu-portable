@@ -1,0 +1,80 @@
+$ lab-qemu-resolver --help
+
+lab-qemu-portable profile and CLI on top of github-release-resolver: QEMU / wimlib / virtio-win streams, locked offline fetch, verified cache
+
+Usage: lab-qemu-resolver [OPTIONS] <COMMAND>
+
+Commands:
+  fetch    Download + verify + cache + extract. Defaults to qemu only; --all adds wimlib and virtio-win.iso. Locked (zero API calls) unless --pin names a component
+  paths    Locate already-cached binaries (never downloads)
+  verify   Check cached artifacts against the lock (or a live --pin)
+  resolve  Resolve one component+target to a concrete artifact
+  lock     Read lab-qemu.lock.json (or the embedded pins), or regenerate a local lockfile with --update
+  list     List releases live from GitHub, newest first. No download. With a component, only that stream is shown
+  gh       Generic GitHub passthrough (any repo, same machinery)
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --json
+          Machine-readable JSON on stdout (progress/errors stay on stderr)
+
+      --locked
+          Fail closed on the committed lockfile (default when a lockfile is present): zero API calls, missing target/checksum = error
+
+      --cache-dir <DIR>
+          Cache root override (wins over $LAB_QEMU_CACHE_DIR, workspace discovery, and the OS user cache)
+
+      --target <OS-ARCH>
+          Host platform override, e.g. `linux-x86_64`, `macos-arm64`, `windows-x86_64` (default: current host)
+
+      --lockfile <PATH>
+          Lockfile path (default: `<cache>/lab-qemu.lock.json`, embedded tested pins until `lock --update` writes one; $LAB_QEMU_LOCKFILE also respected)
+
+      --token <PAT>
+          GitHub token (default: $GITHUB_TOKEN, then $GH_TOKEN)
+
+  -q, --quiet
+          Suppress progress output
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+$ lab-qemu-resolver gh --help
+
+Generic GitHub passthrough (any repo, same machinery)
+
+Usage: lab-qemu-resolver gh [OPTIONS] <COMMAND>
+
+Commands:
+  list     List releases of `owner/repo` live, newest first. No download
+  resolve  Resolve `owner/repo@<ref>` with an asset pattern
+  fetch    Fetch `owner/repo@<ref>` asset into `gh/<owner>/<repo>/<tag>/<asset>/`
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --json
+          Machine-readable JSON on stdout (progress/errors stay on stderr)
+
+      --locked
+          Fail closed on the committed lockfile (default when a lockfile is present): zero API calls, missing target/checksum = error
+
+      --cache-dir <DIR>
+          Cache root override (wins over $LAB_QEMU_CACHE_DIR, workspace discovery, and the OS user cache)
+
+      --target <OS-ARCH>
+          Host platform override, e.g. `linux-x86_64`, `macos-arm64`, `windows-x86_64` (default: current host)
+
+      --lockfile <PATH>
+          Lockfile path (default: `<cache>/lab-qemu.lock.json`, embedded tested pins until `lock --update` writes one; $LAB_QEMU_LOCKFILE also respected)
+
+      --token <PAT>
+          GitHub token (default: $GITHUB_TOKEN, then $GH_TOKEN)
+
+  -q, --quiet
+          Suppress progress output
+
+  -h, --help
+          Print help (see a summary with '-h')

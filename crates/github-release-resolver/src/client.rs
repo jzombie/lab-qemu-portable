@@ -341,7 +341,8 @@ impl GithubClient {
         req
     }
 
-    /// List all releases of `repo` (paginated). Small responses ride the
+    /// List all releases of `repo` (paginated, capped at
+    /// [`MAX_RELEASE_PAGES`] pages). Small responses ride the
     /// reqwest-drive cache.
     pub async fn list_releases(&self, repo: &Repo) -> Result<Vec<Release>> {
         let mut out = Vec::new();
@@ -371,6 +372,12 @@ impl GithubClient {
             out.append(&mut batch);
             if n < 100 {
                 break;
+            }
+            if page >= MAX_RELEASE_PAGES {
+                return Err(Error::resolution(format!(
+                    "listing releases for {repo}: exceeded {MAX_RELEASE_PAGES} pages ({} releases); refusing to paginate further",
+                    out.len()
+                )));
             }
             page += 1;
         }
@@ -474,10 +481,12 @@ impl GithubClient {
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<DownloadedFile> {
         let mut req = self.http.get(url).header("User-Agent", USER_AGENT);
-        // Only send credentials to the API host itself, never to the
-        // redirect target (S3 etc.).
+        // Only send credentials to the API origin itself, never to the
+        // redirect target (S3 etc.). Origin comparison, not a string
+        // prefix match: `https://api.github.com.evil.com/...` must not
+        // receive the token just because it starts with the base URL.
         if let Some(token) = &self.token {
-            if url.starts_with(&self.base_url) {
+            if same_origin(&self.base_url, url) {
                 req = req.bearer_auth(token);
             }
         }
@@ -626,6 +635,27 @@ impl GithubClient {
 /// error instead of an infinite loop.
 const MAX_TAG_DEREFS: usize = 10;
 
+/// Cap on release-list pagination in [`GithubClient::list_releases`]:
+/// 50 pages at 100 per page covers 5000 releases. The cap turns a
+/// hostile or misconfigured API endpoint that always returns a full
+/// page into a resolution error instead of unbounded memory growth
+/// and rate-limit exhaustion.
+const MAX_RELEASE_PAGES: u32 = 50;
+
+/// Whether `url` shares an origin (scheme, host, port) with
+/// `base_url`. Used to decide whether the bearer token may be sent:
+/// a string-prefix check would let `https://api.github.com.evil.com`
+/// match a base of `https://api.github.com` and leak the token to an
+/// attacker-controlled host. Unparseable URLs never match.
+fn same_origin(base_url: &str, url: &str) -> bool {
+    let (Ok(base), Ok(target)) = (reqwest::Url::parse(base_url), reqwest::Url::parse(url)) else {
+        return false;
+    };
+    base.scheme() == target.scheme()
+        && base.host_str() == target.host_str()
+        && base.port_or_known_default() == target.port_or_known_default()
+}
+
 #[derive(Debug, Deserialize)]
 struct GitObjectResponse {
     object: GitObject,
@@ -701,6 +731,22 @@ pub fn artifact_for(release: &Release, repo: &Repo, selector: &AssetSelector) ->
 mod tests {
     use super::*;
     use crate::error::ErrorKind;
+
+    #[test]
+    fn same_origin_requires_scheme_host_and_port() {
+        let base = "https://api.github.com";
+        assert!(same_origin(
+            base,
+            "https://api.github.com/repos/a/b/releases"
+        ));
+        assert!(same_origin(base, "https://api.github.com:443/x"));
+        // Prefix lookalike: a hostile host must never receive the token.
+        assert!(!same_origin(base, "https://api.github.com.evil.com/x"));
+        assert!(!same_origin(base, "http://api.github.com/x"));
+        assert!(!same_origin(base, "https://api.github.com:8443/x"));
+        assert!(!same_origin(base, "not a url"));
+        assert!(!same_origin("not a url", "https://api.github.com/x"));
+    }
 
     #[test]
     fn encode_tag_path_keeps_unreserved_and_slashes() {

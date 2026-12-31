@@ -6,17 +6,28 @@
 #   workspace, workspace_url: the repository URL in
 #     [workspace.package] and its final path segment.
 #   pins: the tested pin tags (qemu_tag, wimlib_tag, drivers_tag)
-#     read from EMBEDDED_LAB_QEMU_LOCKFILE in the lab-qemu binary
-#     source — the lockfile entries' `"tag": "..."` lines, first
+#     read from EMBEDDED_LAB_QEMU_LOCKFILE in the lab-qemu-resolver CLI module
+#     source: the lockfile entries' `"tag": "..."` lines, first
 #     hit per stream. qemu_series drops a trailing `-<rebuild>`
 #     segment (qemu-v11.1.4-77 -> qemu-v11.1.4) and
 #     qemu_minor_series drops the last version component of the
 #     series (qemu-v11.1.4 -> qemu-v11.1), matching the `--pin`
 #     examples in the READMEs.
+#   cli_help.txt (fragment file, not a JSON value): `lab-qemu-resolver --help`
+#     plus `lab-qemu-resolver gh --help` output, captured from
+#     `cargo run -p lab-qemu-resolver -- --help`
+#     (and `... gh --help`) and written as plain text to
+#     .oxdock/template/_global/cli_help.txt, so the READMEs' command
+#     lists are generated from the CLI's clap definitions and never
+#     hand-edited: a new command/flag lands here on the next render.
+#     README targets declare it under `fragments.generated` in their
+#     target.json and include it as {{ $files.generated.cli_help }}.
+#     This is the only generated file that builds code; it needs a
+#     Rust toolchain (the docs-freshness workflow installs one).
 #   oxdock_version: the running oxdock-render's version
 #     (`oxdock-render --version`), so the generated
 #     docs-freshness workflow pins the setup action to the
-#     renderer that produced it — upgrading the local binary
+#     renderer that produced it: upgrading the local binary
 #     and re-rendering bumps the CI pin, and CI (which installs
 #     the pinned release) re-renders to identical bytes.
 # It also regenerates each crate template's values.json: the
@@ -109,7 +120,7 @@ IF $workspace == "" {
   FAIL "pre-render hook: could not derive workspace name from repository '{{ $workspace_url }}'"
 }
 
-LET $bin_src: STRING = READ "crates/lab-qemu-resolver/src/bin/lab-qemu-resolver.rs"
+LET $bin_src: STRING = READ "crates/lab-qemu-resolver/src/cli.rs"
 LET $bin_lines: LIST<STRING> = TEXT_SPLIT($bin_src, "\n")
 LET $qemu_tag: STRING = ""
 LET $wimlib_tag: STRING = ""
@@ -137,13 +148,13 @@ FOR $line: STRING IN $bin_lines {
   }
 }
 IF $qemu_tag == "" {
-  FAIL "pre-render hook: no qemu-v* tag found in EMBEDDED_LAB_QEMU_LOCKFILE (crates/lab-qemu-resolver/src/bin/lab-qemu-resolver.rs)"
+  FAIL "pre-render hook: no qemu-v* tag found in EMBEDDED_LAB_QEMU_LOCKFILE (crates/lab-qemu-resolver/src/cli.rs)"
 }
 IF $wimlib_tag == "" {
-  FAIL "pre-render hook: no wimlib-v* tag found in EMBEDDED_LAB_QEMU_LOCKFILE (crates/lab-qemu-resolver/src/bin/lab-qemu-resolver.rs)"
+  FAIL "pre-render hook: no wimlib-v* tag found in EMBEDDED_LAB_QEMU_LOCKFILE (crates/lab-qemu-resolver/src/cli.rs)"
 }
 IF $drivers_tag == "" {
-  FAIL "pre-render hook: no drivers-* tag found in EMBEDDED_LAB_QEMU_LOCKFILE (crates/lab-qemu-resolver/src/bin/lab-qemu-resolver.rs)"
+  FAIL "pre-render hook: no drivers-* tag found in EMBEDDED_LAB_QEMU_LOCKFILE (crates/lab-qemu-resolver/src/cli.rs)"
 }
 
 # Series forms for the `--pin` examples: drop the trailing
@@ -175,6 +186,32 @@ IF LEN($ver_parts) > 2 {
   }
   $qemu_minor_series = TEXT_JOIN($kept_ver, ".")
 }
+
+# CLI help, captured from the binary itself (`cargo run ... -- --help`)
+# so README command lists track the clap definitions automatically.
+# No `-q`: cargo's progress goes to stderr (visible in the render
+# log) while stdout carries only the help text. A compile failure
+# aborts the render (RUN) rather than writing stale docs.
+LET $top_help_raw: STRING = RUN ["cargo", "run", "-p", "lab-qemu-resolver", "--", "--help"]
+LET $top_help: STRING = TEXT_TRIM($top_help_raw)
+LET $gh_help_raw: STRING = RUN ["cargo", "run", "-p", "lab-qemu-resolver", "--", "gh", "--help"]
+LET $gh_help: STRING = TEXT_TRIM($gh_help_raw)
+LET $top_help_ok: BOOL = TEXT_MATCH($top_help, "Usage: lab-qemu-resolver")
+IF $top_help_ok == false {
+  FAIL "pre-render hook: unexpected output from `cargo run -p lab-qemu-resolver -- --help` (missing 'Usage: lab-qemu-resolver')"
+}
+LET $gh_help_ok: BOOL = TEXT_MATCH($gh_help, "Usage: lab-qemu-resolver gh")
+IF $gh_help_ok == false {
+  FAIL "pre-render hook: unexpected output from `cargo run -p lab-qemu-resolver -- gh --help` (missing 'Usage: lab-qemu-resolver gh')"
+}
+LET $cli_help_parts: LIST<STRING> = ["$ lab-qemu-resolver --help", $top_help, "$ lab-qemu-resolver gh --help", $gh_help]
+LET $cli_help: STRING = TEXT_JOIN($cli_help_parts, "\n\n")
+# Written as a plain text fragment (not a JSON value): the README
+# targets declare it under fragments.generated in their target.json
+# and include it as {{ $files.generated.cli_help }}.
+LET $cli_help_file: STRING = "{{ $cli_help }}\n"
+WRITE ".oxdock/template/_global/cli_help.txt" $cli_help_file
+ECHO_STDERR "pre-render hook: wrote .oxdock/template/_global/cli_help.txt"
 
 LET $render_ver: STRING = RUN ["oxdock-render", "--version"]
 LET $ver_fields: LIST<STRING> = TEXT_FIELDS($render_ver)

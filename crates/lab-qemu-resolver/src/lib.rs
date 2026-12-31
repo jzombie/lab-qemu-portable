@@ -28,8 +28,12 @@
 //! `cache_manager::CacheResolver`: explicit path, then
 //! `$LAB_QEMU_CACHE_DIR`, then workspace discovery, then the OS user
 //! cache — announced as `cache: <path> (<source>)` by the CLI.
+//!
+//! The CLI itself lives in [`cli`]; `src/main.rs` is a thin wrapper
+//! around `cli::run`, so the binary adds no logic of its own.
 
 pub mod cache;
+pub mod cli;
 pub mod lockfile;
 pub mod profile;
 pub mod targets;
@@ -38,9 +42,10 @@ pub use cache::{announce_cache, cache_root_at, resolve_cache_root, CACHE_DIR_ENV
 pub use github_release_resolver::{LockEntry, Lockfile};
 pub use lockfile::{component_tag, locked_entry, LOCKFILE_NAME};
 pub use profile::{
-    dest_dir, fetch_live, fetch_locked, gh_dest_dir, gh_locked_artifact, gh_resolve,
-    gh_resolve_ref, glibc_preflight, interpret_pin, locate_in_dest, locate_paths, parse_gh_spec,
-    resolve_live, update_lock, verify_cached_artifact_at, verify_locked, GhResolved, LocatedPaths,
-    PinSpec, PreflightCheck, ProfileFetch, VerifyCheck, VerifyReport, GLIBC_FLOOR,
+    dest_dir, fetch_live, fetch_locked, filter_releases, gh_dest_dir, gh_locked_artifact,
+    gh_resolve, gh_resolve_ref, glibc_preflight, interpret_pin, list_live_releases, locate_in_dest,
+    locate_paths, parse_gh_spec, resolve_live, update_lock, verify_cached_artifact_at,
+    verify_locked, GhResolved, LocatedPaths, PinSpec, PreflightCheck, ProfileFetch, VerifyCheck,
+    VerifyReport, GLIBC_FLOOR,
 };
 pub use targets::{asset_pattern, Component, HostTarget, RELEASE_REPO};

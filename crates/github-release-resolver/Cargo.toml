@@ -10,7 +10,7 @@ publish = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-rust-version = "1.88"
+rust-version.workspace = true
 
 [dependencies]
 schema-seal.workspace = true

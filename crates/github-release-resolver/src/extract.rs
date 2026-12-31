@@ -180,6 +180,12 @@ fn apply_mode(path: &Path, mode: u32, is_dir: bool) -> Result<()> {
     if perm == 0 {
         perm = if is_dir { 0o755 } else { 0o644 };
     }
+    if is_dir {
+        // Force owner rwx during extraction: a read-only directory
+        // entry (e.g. 0o555) would otherwise make creating its child
+        // entries fail with EACCES before extraction finishes.
+        perm |= 0o700;
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -529,6 +535,51 @@ mod tests {
             enc.finish().unwrap();
         }
         gz
+    }
+
+    #[test]
+    fn tar_readonly_directory_still_extracts_children() {
+        let root_dir = test_dir();
+        let root = root_dir.path();
+        let mut buf = Vec::new();
+        {
+            let gz = flate2::write::GzEncoder::new(&mut buf, flate2::Compression::default());
+            let mut tb = tar::Builder::new(gz);
+            let mut h = tar::Header::new_gnu();
+            h.set_size(0);
+            h.set_mode(0o555);
+            h.set_entry_type(tar::EntryType::Directory);
+            tb.append_data(&mut h, "rodir", &[][..]).unwrap();
+            let mut h = tar::Header::new_gnu();
+            h.set_size(5);
+            h.set_mode(0o644);
+            h.set_entry_type(tar::EntryType::Regular);
+            tb.append_data(&mut h, "rodir/inner.txt", &b"hello"[..])
+                .unwrap();
+            tb.finish().unwrap();
+        }
+        let archive = root.join("a.tar.gz");
+        std::fs::write(&archive, buf).unwrap();
+        let dest = root.join("out");
+        std::fs::create_dir(&dest).unwrap();
+        extract_archive(&archive, "a.tar.gz", &dest, &ExtractOptions::default()).unwrap();
+        assert_eq!(
+            std::fs::read(dest.join("rodir/inner.txt")).unwrap(),
+            b"hello"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dest.join("rodir"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(
+                mode & 0o700,
+                0o700,
+                "owner rwx must be forced so children can be created, mode={mode:o}"
+            );
+        }
     }
 
     #[test]

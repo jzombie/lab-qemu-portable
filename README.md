@@ -21,8 +21,8 @@ Portable, zero-install builds of **[QEMU](https://www.qemu.org)** and **[wimlib]
 
 These builds are fetched automatically by
 [windows-headless](https://github.com/jzombie/windows-headless)
-([crates.io](https://crates.io/crates/windows-headless)) — headless Windows 11
-VMs from a Microsoft ISO — which downloads and SHA-256-verifies them on first
+([crates.io](https://crates.io/crates/windows-headless)), headless Windows 11
+VMs from a Microsoft ISO, which downloads and SHA-256-verifies them on first
 run. Everything here is equally usable standalone.
 
 ## Downloads
@@ -45,7 +45,7 @@ Download your host's archive from the
 [releases page](https://github.com/jzombie/lab-qemu-portable/releases)
 (see [Downloads](#downloads) above), then:
 
-### Windows (PowerShell — no admin, no installer)
+### Windows (PowerShell, no admin, no installer)
 
 ```powershell
 Expand-Archive qemu-portable-win-x64-UCRT64-*.zip qemu-portable
@@ -101,13 +101,13 @@ Per-OS notes:
 - **macOS:** use `-accel hvf` with `qemu-system-aarch64`. Adhoc-signed: browser-downloaded tarballs carry a quarantine flag, clear it with `xattr -cr qemu-portable` (a `curl`/`wget` download has none).
 - **Windows:** exes + DLLs at folder top level (see [Quick start](#quick-start) above).
 
-## Resolver crates (Rust) — locked fetching for consumers
+## Resolver crates (Rust): locked fetching for consumers
 
 The Rust workspace in `crates/` packages this repo's release resolution so
 consumers (windows-headless, Go/TypeScript/shell pipelines) stop
 re-implementing it. Two layers, one-way dependencies:
 
-- **`github-release-resolver`** — generic library-only core (no QEMU
+- **`github-release-resolver`**: generic library-only core (no QEMU
   knowledge, no binary): given `owner/repo` + ref (exact tag · `latest` ·
   latest-by-tag-prefix) + asset selector, it resolves a typed artifact and
   fetches it through reqwest + reqwest-drive (cached/throttled API +
@@ -116,43 +116,40 @@ re-implementing it. Two layers, one-way dependencies:
   sidecar/`SHA256SUMS` → computed only during an explicit lock/update),
   caches atomically under an advisory lock, and extracts safely
   (traversal/symlink/bomb rejecting, setuid-stripping, size-capped).
-- **`lab-qemu-resolver`** — the lab-qemu profile (library + CLI): the three
+- **`lab-qemu-resolver`**: the lab-qemu profile (library + CLI): the three
   streams (`qemu-v*`, `wimlib-v*`, `drivers-*`), host-target → asset mapping
   (incl. `UCRT64`/`CLANGARM64`), the established cache layout
   (`qemu-portable/<tag>/<target>/`, `wimlib-portable/<tag>/<target>/`,
   versioned `virtio-win/<tag>/`, generic `gh/<owner>/<repo>/<tag>/<asset>/`),
   and `lab-qemu.lock.json` as the trust root.
 
-Cache behavior is strict: an archive destination is a hit only when it
-holds the SHA-256-verified kept archive (`.artifact/<asset>`), its
-provenance marker, and the extracted binaries; anything else is wiped
-and re-fetched. Asset names and lockfile tags are validated as single
-path components (slash tags are percent-encoded into one directory),
-so a crafted lockfile cannot escape the cache root. The
-mechanism follows windows-headless's downloader: cache root via
-cache-manager (`--cache-dir` → `$LAB_QEMU_CACHE_DIR` → workspace `.cache` →
-OS user cache for `com.jzombie.lab-qemu-portable`, announced as
-`cache: <path> (<source>)`) and fail-closed verification. The tested
-pin set (`qemu-v11.1.4-77` + `wimlib-v1.14.5-62` + `drivers-20261221`,
-per-target file/URL/size/SHA-256) is the single `EMBEDDED_LAB_QEMU_LOCKFILE`
-constant in the `lab-qemu` binary source; `lock --update` writes
-your own pins to `<cache>/lab-qemu.lock.json` (or an explicit
-`--lockfile`) after canarying a bump.
+### Cache behavior
 
-```bash
-# Consumer / pipeline (locked: zero API calls, fails closed)
-lab-qemu fetch --locked --all --json
-lab-qemu paths --json       # { qemu_system, qemu_img, wimlib_imagex, virtio_iso }
-lab-qemu verify --locked
+Cache behavior is strict:
 
-# Maintainer lock bump
-lab-qemu lock --update qemu --pin qemu-v11.1.4   # series -> newest rebuild
-lab-qemu verify --locked qemu
+- A cached archive counts as a hit only if all three are present: the
+  SHA-256-verified kept archive (`.artifact/<asset>`), its provenance
+  marker, and the extracted binaries.
+- If any of those is missing or wrong, the cache entry is wiped and
+  fetched again.
+- Asset names and lockfile tags must be single path components. Tags
+  with slashes are percent-encoded into one directory name. A crafted
+  lockfile therefore cannot point outside the cache root.
+- Verification fails closed: a mismatch is an error, never a pass.
 
-# Sideload any GitHub artifact with the same machinery
-lab-qemu gh fetch PowerShell/Win32-OpenSSH@10.0.0.0p2-Preview \
-    --asset OpenSSH-Win64.zip --json
-```
+Cache root, in order of precedence: `--cache-dir`, then
+`$LAB_QEMU_CACHE_DIR`, then a workspace `.cache`, then the OS user
+cache for `com.jzombie.lab-qemu-portable`. This uses cache-manager,
+the same mechanism as the windows-headless downloader, and the CLI
+prints the chosen root as `cache: <path> (<source>)`.
+
+The tested pins are a single `EMBEDDED_LAB_QEMU_LOCKFILE` constant in
+the `lab-qemu-resolver` CLI module (`src/cli.rs`):
+`qemu-v11.1.4-77`, `wimlib-v1.14.5-62`, and
+`drivers-20261221`, with a file, URL, size, and SHA-256
+for each target. Run `lock --update` (canary the result first) to
+write your own pins to `<cache>/lab-qemu.lock.json`, or to an explicit
+`--lockfile`.
 
 Pins: `latest` = newest of the stream, a bare series (`qemu-v11.1.4`) =
 newest matching rebuild, a rebuild/date tag (`qemu-v11.1.4-77`,
@@ -164,7 +161,7 @@ Exit codes distinguish failures for pipelines: `2` usage, `3` resolution,
 Windows publishes exist in the profile/lock, but Windows-*host*
 provisioning remains untested in windows-headless.
 
-## Building
+## CI building (maintainers)
 
 Actions → **build-qemu-portable** (or **build-wimlib-portable**) → Run workflow:
 
@@ -191,25 +188,104 @@ scripts/scrub-qemu-firmware.py      # make firmware descriptors location-indepen
 scripts/mirror-virtio.sh            # rsync virtio-win ISO + ISO-magic/sha256 verify
 Cargo.toml / Cargo.lock             # virtual Rust workspace (resolver crates)
 crates/github-release-resolver/     # generic GitHub-release resolver library
-crates/lab-qemu-resolver/           # lab-qemu profile library + CLI (src/bin/); EMBEDDED_LAB_QEMU_LOCKFILE const = tested pins
+crates/lab-qemu-resolver/           # lab-qemu profile library + CLI (src/cli.rs; src/main.rs thin wrapper); EMBEDDED_LAB_QEMU_LOCKFILE const = tested pins
 .github/workflows/rust-ci.yml       # path-filtered Rust fmt/clippy/test (3 OSes)
 ```
 
 ## Resolver CLI
 
-`lab-qemu` (from the `lab-qemu-resolver` crate) fetches the builds above
-with SHA-256 verification. No lockfile setup needed — tested pins are
+`lab-qemu-resolver` fetches the builds above
+with SHA-256 verification. No lockfile setup needed: tested pins are
 embedded, and all state lives in the cache root:
 
 ```bash
-cargo install lab-qemu-resolver
-lab-qemu fetch                    # qemu only, per embedded pins (zero API calls)
-lab-qemu paths qemu --json        # {"qemu_system": "...", "qemu_img": "..."}
-lab-qemu verify qemu              # re-check qemu against the lock
-lab-qemu fetch --all              # + wimlib and virtio-win.iso
-lab-qemu paths --json             # all cached qemu/wimlib/virtio locations
-lab-qemu verify                   # re-check everything against the lock
-lab-qemu lock --update            # optional: pin your own versions
+cargo install lab-qemu-resolver --version 0.1.0-alpha
+```
+
+Commands (generated from the binary by the pre-render hook, which
+captures `cargo run -p lab-qemu-resolver -- --help`, never hand-edited):
+
+```text
+$ lab-qemu-resolver --help
+
+lab-qemu-portable profile and CLI on top of github-release-resolver: QEMU / wimlib / virtio-win streams, locked offline fetch, verified cache
+
+Usage: lab-qemu-resolver [OPTIONS] <COMMAND>
+
+Commands:
+  fetch    Download + verify + cache + extract. Defaults to qemu only; --all adds wimlib and virtio-win.iso. Locked (zero API calls) unless --pin names a component
+  paths    Locate already-cached binaries (never downloads)
+  verify   Check cached artifacts against the lock (or a live --pin)
+  resolve  Resolve one component+target to a concrete artifact
+  lock     Read lab-qemu.lock.json (or the embedded pins), or regenerate a local lockfile with --update
+  list     List releases live from GitHub, newest first. No download. With a component, only that stream is shown
+  gh       Generic GitHub passthrough (any repo, same machinery)
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --json
+          Machine-readable JSON on stdout (progress/errors stay on stderr)
+
+      --locked
+          Fail closed on the committed lockfile (default when a lockfile is present): zero API calls, missing target/checksum = error
+
+      --cache-dir <DIR>
+          Cache root override (wins over $LAB_QEMU_CACHE_DIR, workspace discovery, and the OS user cache)
+
+      --target <OS-ARCH>
+          Host platform override, e.g. `linux-x86_64`, `macos-arm64`, `windows-x86_64` (default: current host)
+
+      --lockfile <PATH>
+          Lockfile path (default: `<cache>/lab-qemu.lock.json`, embedded tested pins until `lock --update` writes one; $LAB_QEMU_LOCKFILE also respected)
+
+      --token <PAT>
+          GitHub token (default: $GITHUB_TOKEN, then $GH_TOKEN)
+
+  -q, --quiet
+          Suppress progress output
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+$ lab-qemu-resolver gh --help
+
+Generic GitHub passthrough (any repo, same machinery)
+
+Usage: lab-qemu-resolver gh [OPTIONS] <COMMAND>
+
+Commands:
+  list     List releases of `owner/repo` live, newest first. No download
+  resolve  Resolve `owner/repo@<ref>` with an asset pattern
+  fetch    Fetch `owner/repo@<ref>` asset into `gh/<owner>/<repo>/<tag>/<asset>/`
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --json
+          Machine-readable JSON on stdout (progress/errors stay on stderr)
+
+      --locked
+          Fail closed on the committed lockfile (default when a lockfile is present): zero API calls, missing target/checksum = error
+
+      --cache-dir <DIR>
+          Cache root override (wins over $LAB_QEMU_CACHE_DIR, workspace discovery, and the OS user cache)
+
+      --target <OS-ARCH>
+          Host platform override, e.g. `linux-x86_64`, `macos-arm64`, `windows-x86_64` (default: current host)
+
+      --lockfile <PATH>
+          Lockfile path (default: `<cache>/lab-qemu.lock.json`, embedded tested pins until `lock --update` writes one; $LAB_QEMU_LOCKFILE also respected)
+
+      --token <PAT>
+          GitHub token (default: $GITHUB_TOKEN, then $GH_TOKEN)
+
+  -q, --quiet
+          Suppress progress output
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 It also fetches arbitrary GitHub releases (`gh fetch owner/repo@ref asset`).
