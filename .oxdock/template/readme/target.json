@@ -8,6 +8,9 @@
       "fragments": {
         "generated": [
           ".oxdock/template/_global/cli_help.txt"
+        ],
+        "shared": [
+          ".oxdock/template/shared/*"
         ]
       }
     }

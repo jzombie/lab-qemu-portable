@@ -5,6 +5,9 @@
 #     [package] name/version from its Cargo.toml.
 #   workspace, workspace_url: the repository URL in
 #     [workspace.package] and its final path segment.
+#   license_mit_url: workspace_url + /blob/main/LICENSE-MIT,
+#     the MIT license file rendered from the license template,
+#     linked from the shared README license footer.
 #   pins: the tested pin tags (qemu_tag, wimlib_tag, drivers_tag)
 #     read from EMBEDDED_LAB_QEMU_LOCKFILE in the lab-qemu-resolver CLI module
 #     source: the lockfile entries' `"tag": "..."` lines, first
@@ -119,6 +122,7 @@ FOR $part: STRING IN $url_parts {
 IF $workspace == "" {
   FAIL "pre-render hook: could not derive workspace name from repository '{{ $workspace_url }}'"
 }
+LET $license_mit_url: STRING = "{{ $workspace_url }}/blob/main/LICENSE-MIT"
 
 LET $bin_src: STRING = READ "crates/lab-qemu-resolver/src/cli.rs"
 LET $bin_lines: LIST<STRING> = TEXT_SPLIT($bin_src, "\n")
@@ -229,6 +233,7 @@ TYPE GLOBAL_VALUES = MAP<
     name: STRING,
     version: STRING
   >,
+  license_mit_url: STRING,
   oxdock_version: STRING,
   pins: MAP<
     drivers_tag: STRING,
@@ -249,6 +254,7 @@ LET $values: GLOBAL_VALUES = {
     name: $lq_name,
     version: $lq_version
   },
+  license_mit_url: $license_mit_url,
   oxdock_version: $oxdock_version,
   pins: {
     drivers_tag: $drivers_tag,

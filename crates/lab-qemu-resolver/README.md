@@ -162,4 +162,4 @@ or `<workspace>/.cache` inside a Cargo workspace; override with
 
 ## License
 
-MIT
+`lab-qemu-resolver` is distributed under the terms of the [MIT License](https://github.com/jzombie/lab-qemu-portable/blob/main/LICENSE-MIT).

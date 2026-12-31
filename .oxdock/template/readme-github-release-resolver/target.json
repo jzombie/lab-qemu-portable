@@ -5,7 +5,11 @@
       "out": "crates/github-release-resolver/README.md",
       "values": ".oxdock/template/readme-github-release-resolver/values.json",
       "template": ".oxdock/template/readme-github-release-resolver/README.md.tmpl",
-      "fragments": {}
+      "fragments": {
+        "shared": [
+          ".oxdock/template/shared/*"
+        ]
+      }
     }
   ]
 }

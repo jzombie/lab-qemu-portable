@@ -1,0 +1,25 @@
+{
+  "targets": [
+    {
+      "name": "license-mit",
+      "out": "LICENSE-MIT",
+      "values": ".oxdock/template/license/values.json",
+      "template": ".oxdock/template/license/LICENSE-MIT.tmpl",
+      "fragments": {}
+    },
+    {
+      "name": "license-mit-github-release-resolver",
+      "out": "crates/github-release-resolver/LICENSE",
+      "values": ".oxdock/template/license/values.json",
+      "template": ".oxdock/template/license/LICENSE-MIT.tmpl",
+      "fragments": {}
+    },
+    {
+      "name": "license-mit-lab-qemu-resolver",
+      "out": "crates/lab-qemu-resolver/LICENSE",
+      "values": ".oxdock/template/license/values.json",
+      "template": ".oxdock/template/license/LICENSE-MIT.tmpl",
+      "fragments": {}
+    }
+  ]
+}

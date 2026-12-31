@@ -12,6 +12,7 @@ on:
       - "crates/**"
       - ".oxdock/**"
       - "README.md"
+      - "LICENSE-MIT"
       - ".github/workflows/docs-freshness.yml"
   pull_request:
     paths:
@@ -20,6 +21,7 @@ on:
       - "crates/**"
       - ".oxdock/**"
       - "README.md"
+      - "LICENSE-MIT"
       - ".github/workflows/docs-freshness.yml"
   workflow_dispatch:
 

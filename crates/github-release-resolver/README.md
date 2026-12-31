@@ -55,4 +55,4 @@ async fn main() {
 
 ## License
 
-MIT
+`github-release-resolver` is distributed under the terms of the [MIT License](https://github.com/jzombie/lab-qemu-portable/blob/main/LICENSE-MIT).

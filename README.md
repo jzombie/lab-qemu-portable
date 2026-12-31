@@ -25,6 +25,16 @@ These builds are fetched automatically by
 VMs from a Microsoft ISO, which downloads and SHA-256-verifies them on first
 run. Everything here is equally usable standalone.
 
+**Contents:**
+
+- [Downloads](#downloads)
+- [Quick start](#quick-start)
+- [Resolver crates (Rust)](#resolver-crates-rust)
+- [CI building (maintainers)](#ci-building-maintainers)
+- [Repo layout](#repo-layout)
+- [Resolver CLI](#resolver-cli)
+- [License](#license)
+
 ## Downloads
 
 | Host | Archive | Inside |
@@ -251,3 +261,7 @@ See [`crates/lab-qemu-resolver/README.md`](crates/lab-qemu-resolver/README.md)
 for full usage and
 [`crates/github-release-resolver/README.md`](crates/github-release-resolver/README.md)
 for the underlying library.
+
+## License
+
+`lab-qemu-portable` is distributed under the terms of the [MIT License](https://github.com/jzombie/lab-qemu-portable/blob/main/LICENSE-MIT).
