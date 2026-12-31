@@ -84,7 +84,7 @@ Options:
           Host platform override, e.g. `linux-x86_64`, `macos-arm64`, `windows-x86_64` (default: current host)
 
       --lockfile <PATH>
-          Lockfile path (default: `<cache>/lab-qemu.lock.json`, embedded tested pins until `lock --update` writes one; $LAB_QEMU_LOCKFILE also respected)
+          Lockfile path (default: `<cache>/lab-qemu.lock.json`, embedded default pins until `lock --update` writes one; $LAB_QEMU_LOCKFILE also respected)
 
       --token <PAT>
           GitHub token (default: $GITHUB_TOKEN, then $GH_TOKEN)
@@ -124,7 +124,7 @@ Options:
           Host platform override, e.g. `linux-x86_64`, `macos-arm64`, `windows-x86_64` (default: current host)
 
       --lockfile <PATH>
-          Lockfile path (default: `<cache>/lab-qemu.lock.json`, embedded tested pins until `lock --update` writes one; $LAB_QEMU_LOCKFILE also respected)
+          Lockfile path (default: `<cache>/lab-qemu.lock.json`, embedded default pins until `lock --update` writes one; $LAB_QEMU_LOCKFILE also respected)
 
       --token <PAT>
           GitHub token (default: $GITHUB_TOKEN, then $GH_TOKEN)

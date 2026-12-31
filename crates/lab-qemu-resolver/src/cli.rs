@@ -43,7 +43,7 @@ struct Cli {
     #[arg(long, global = true, value_name = "OS-ARCH", hide_short_help = true)]
     target: Option<String>,
     /// Lockfile path (default: `<cache>/lab-qemu.lock.json`, embedded
-    /// tested pins until `lock --update` writes one; $LAB_QEMU_LOCKFILE
+    /// default pins until `lock --update` writes one; $LAB_QEMU_LOCKFILE
     /// also respected).
     #[arg(long, global = true, value_name = "PATH", hide_short_help = true)]
     lockfile: Option<PathBuf>,
