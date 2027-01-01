@@ -110,6 +110,13 @@ if [[ -d "$DIR/share/qemu" ]]; then FWDIR="$DIR/share/qemu"
 elif [[ -d "$DIR/share" ]]; then FWDIR="$DIR/share"
 else fail "missing $DIR/share[/qemu]"; fi
 
+# Every firmware descriptor must resolve its executable and
+# nvram-template to files in the tree (QEMU 11.2 dropped
+# edk2-i386-vars.fd upstream while x86_64 descriptors still referenced
+# it; packaging backfills it, see ensure-edk2-i386-vars.py).
+python3 "${SCRIPT_DIR}/check-firmware-descriptors.py" "$FWDIR" \
+  || fail "firmware descriptor integrity check failed"
+
 echo "==> headless boot probe, native emulator (TCG, expect timeout=guest ran)"
 # Expected to time out: diagnostics stay off for this call.
 export WITH_TIMEOUT_DIAGNOSE=0
@@ -120,6 +127,47 @@ if [[ "$NATIVE" == *"x86_64"* ]]; then
     -bios "$FWDIR/bios-256k.bin" -nic none -nographic -snapshot
   rc=$?
   set -e
+  [[ $rc -eq 124 || $rc -eq 137 ]] \
+    || fail "SeaBIOS boot probe exited rc=$rc (expected timeout: guest ran)"
+  # Boot the EDK2 pair the x86_64 descriptor actually references:
+  # CODE read-only pflash plus a writable copy of its VARS template
+  # (filenames parsed from 60-edk2-x86_64.json, not hardcoded, so a
+  # future upstream rename is followed). SeaBIOS alone would never
+  # exercise the UEFI path the descriptors describe.
+  edk2_desc="$FWDIR/firmware/60-edk2-x86_64.json"
+  [[ -f "$edk2_desc" ]] || fail "missing $edk2_desc"
+  edk2_names="$(python3 -c 'import json,sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    m = json.load(f)["mapping"]
+print(m["executable"]["filename"], m["nvram-template"]["filename"])' "$edk2_desc")" \
+    || fail "cannot parse $edk2_desc"
+  # Native Win32 python3 emits CRLF; command substitution keeps the
+  # trailing CR, which would otherwise stick to the last filename.
+  edk2_names="${edk2_names//$'\r'/}"
+  read -r edk2_code_name edk2_vars_name <<<"$edk2_names"
+  [[ -n "$edk2_code_name" && -n "$edk2_vars_name" \
+    && -f "$FWDIR/$edk2_code_name" && -f "$FWDIR/$edk2_vars_name" ]] \
+    || fail "EDK2 CODE/VARS named by $edk2_desc missing in $FWDIR"
+  edk2_vars_copy="$(mktemp "${TMPDIR:-/tmp}/portable-smoke-edk2-vars.XXXXXX")" \
+    || fail "cannot allocate temp VARS file"
+  cp "$FWDIR/$edk2_vars_name" "$edk2_vars_copy" \
+    || { rm -f "$edk2_vars_copy"; fail "cannot copy VARS template $edk2_vars_name"; }
+  # The native Win32 binary needs Win32 paths inside the comma-nested
+  # file= options; MSYS2 does not reliably convert those.
+  edk2_code_arg="$FWDIR/$edk2_code_name"
+  edk2_vars_arg="$edk2_vars_copy"
+  if command -v cygpath >/dev/null 2>&1; then
+    edk2_code_arg="$(cygpath -m "$edk2_code_arg")"
+    edk2_vars_arg="$(cygpath -m "$edk2_vars_arg")"
+  fi
+  set +e
+  with_timeout 15 "$NATIVE" -display none -accel tcg -m 256 -M q35 \
+    -nic none -nographic -snapshot \
+    -drive "if=pflash,format=raw,readonly=on,file=$edk2_code_arg" \
+    -drive "if=pflash,format=raw,file=$edk2_vars_arg"
+  rc=$?
+  set -e
+  rm -f "$edk2_vars_copy"
 else
   [[ -f "$FWDIR/edk2-aarch64-code.fd" ]] || fail "missing edk2-aarch64-code.fd"
   set +e
@@ -129,7 +177,8 @@ else
   rc=$?
   set -e
 fi
-[[ $rc -eq 124 || $rc -eq 137 ]] || echo "note: probe exited rc=$rc (124/137=timeout/OK)"
+[[ $rc -eq 124 || $rc -eq 137 ]] \
+  || fail "boot probe exited rc=$rc (expected timeout: guest ran)"
 
 echo "==> VNC DES proof (RFB handshake with real DES-encrypted challenge)"
 # Full proof that DES works end-to-end: qemu-vnc-des-probe.py boots the guest with

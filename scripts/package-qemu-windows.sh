@@ -35,6 +35,8 @@ mkdir -p "$OUT/etc"
 cp -a "${ROOT}/etc/." "$OUT/etc/" 2>/dev/null || true
 
 python3 "${SCRIPT_DIR}/scrub-qemu-firmware.py" "$OUT/share"
+# QEMU 11.2 dropped edk2-i386-vars.fd; carry the template (ensure-edk2-i386-vars.py).
+python3 "${SCRIPT_DIR}/ensure-edk2-i386-vars.py" "$OUT/share"
 
 collect_dlls() {
   local bin="$1" dest="$2"

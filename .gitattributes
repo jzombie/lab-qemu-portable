@@ -1,1 +1,2 @@
 crates/github-release-resolver/schemas/*.json text eol=lf
+*.fd binary

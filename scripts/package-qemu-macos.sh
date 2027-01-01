@@ -20,6 +20,8 @@ mkdir -p "$OUT/etc"
 cp -a "${ROOT}/etc/." "$OUT/etc/" 2>/dev/null || true
 
 python3 "${SCRIPT_DIR}/scrub-qemu-firmware.py" "$OUT/share/qemu"
+# QEMU 11.2 dropped edk2-i386-vars.fd; carry the template (ensure-edk2-i386-vars.py).
+python3 "${SCRIPT_DIR}/ensure-edk2-i386-vars.py" "$OUT/share/qemu"
 
 # Bundle every non-system dylib to fixpoint closure (Homebrew /opt/homebrew,
 # XQuartz /opt/X11, etc. — NOT just one prefix or one level; libxcb->libXau
